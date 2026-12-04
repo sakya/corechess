@@ -26,6 +26,7 @@ dist/
 build-dir/
 Output/
 .idea/
+.linea/
 
 # Roslyn cache directories
 *.ide/

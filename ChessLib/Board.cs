@@ -200,7 +200,11 @@ namespace ChessLib
                     file = 0;
                 } else if (char.IsLetter(c)) {
                     var color = char.IsUpper(c) ? Game.Colors.White : Game.Colors.Black;
-                    GetSquare($"{Files[file]}{rank}").Piece = new Piece(color, Piece.GetTypeFromAcronym(c));
+                    var piece = new Piece(color, Piece.GetTypeFromAcronym(c));
+                    // A pawn outside its initial rank has moved (no double step)
+                    if (piece.Type == Piece.Pieces.Pawn)
+                        piece.Moved = rank != (color == Game.Colors.White ? 2 : 7);
+                    GetSquare($"{Files[file]}{rank}").Piece = piece;
                     file++;
                 }
             }

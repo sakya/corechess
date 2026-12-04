@@ -496,7 +496,7 @@ namespace CoreChess.Pages
         public async void OnGameEnded(object sender, Chessboard.GameEndedEventArgs e)
         {
             // Save the game in the database
-            if (m_Game.FullMoveNumber > 0)
+            if (m_Game.Moves.Count > 0)
                 await m_Game.Save(Path.Join(App.GamesDatabasePath, $"{Guid.NewGuid().ToString("N")}.ccsf"));
 
             await Dispatcher.UIThread.InvokeAsync(async () =>
@@ -893,7 +893,7 @@ namespace CoreChess.Pages
             if (m_Game != null) {
                 args.Cancel = true;
                 string autoSave = Path.Join(App.LocalPath, "autosave.ccsf");
-                if (m_Game.Ended == false && m_Game.FullMoveNumber > 0 && App.Settings.AutoSaveGameOnExit) {
+                if (m_Game.Ended == false && m_Game.Moves.Count > 0 && App.Settings.AutoSaveGameOnExit) {
                     m_Game.WhiteTimeLeftMilliSecs = m_Game.LastWhiteTimeLeftMilliSecs;
                     m_Game.BlackTimeLeftMilliSecs = m_Game.LastBlackTimeLeftMilliSecs;
                     await m_Game.Save(autoSave);
@@ -1701,7 +1701,7 @@ namespace CoreChess.Pages
             if (m_Game == null)
                 return false;
             return m_Game.Settings.Players.Any(p => p is HumanPlayer) &&
-                   m_Game.FullMoveNumber > 0 && !m_Game.Ended;
+                   m_Game.Moves.Count > 0 && !m_Game.Ended;
         }
         #endregion
     }

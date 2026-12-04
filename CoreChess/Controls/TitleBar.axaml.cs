@@ -53,13 +53,9 @@ namespace CoreChess.Controls
                 var wState = pw.GetObservable(Window.WindowStateProperty);
                 wState.Subscribe(new AnonymousObserver<WindowState>(s =>
                 {
-                    if (s == WindowState.Maximized) {
-                        pw.Padding = new Thickness(5);
-                        MaximizeBtn.Content = new CoreChess.Controls.Icon() { Value = "fas fa-window-restore" };
-                    } else {
-                        pw.Padding = new Thickness(0);
-                        MaximizeBtn.Content = new CoreChess.Controls.Icon() { Value = "fas fa-window-maximize" };
-                    }
+                    // Avalonia 12 keeps the maximized window inside the screen: no padding workaround needed
+                    var icon = s == WindowState.Maximized ? "fas fa-window-restore" : "fas fa-window-maximize";
+                    MaximizeBtn.Content = new CoreChess.Controls.Icon() { Value = icon };
                 }));
 
                 MinimizeBtn.Click += (s, a) =>

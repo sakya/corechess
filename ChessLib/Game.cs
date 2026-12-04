@@ -2,6 +2,7 @@
 using Newtonsoft.Json;
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
@@ -140,12 +141,7 @@ namespace ChessLib
             /// Last move valid for en passant
             /// </summary>
             public string EnPassant { get; set; }
-
-            /// <summary>
-            /// List of game positions (used for draw for repetition)
-            /// </summary>
-            public Dictionary<string, int> Positions = new Dictionary<string, int>();
-        }
+        } // GameStatus
 
         public class MoveNotation
         {
@@ -248,12 +244,17 @@ namespace ChessLib
 
         public const string StandardInitialFenPosition = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
         private static readonly JsonSerializerSettings m_SerializerSettings = new JsonSerializerSettings() { TypeNameHandling = TypeNameHandling.Objects, NullValueHandling = NullValueHandling.Ignore };
-        private readonly System.Timers.Timer m_WhiteTimer = new System.Timers.Timer(100);
-        private readonly System.Timers.Timer m_BlackTimer = new System.Timers.Timer(100);
+        /// <summary>
+        /// Clock of the player to move: the timer only refreshes it, the elapsed time comes from <see cref="m_ClockWatch"/>
+        /// </summary>
+        private readonly System.Timers.Timer m_ClockTimer = new System.Timers.Timer(100);
+        private readonly Stopwatch m_ClockWatch = new Stopwatch();
+        private readonly object m_ClockLock = new object();
+        private Colors? m_RunningClock;
         private readonly Random m_Rnd = new Random();
 
         private readonly List<PonderData> m_PonderData = new List<PonderData>();
-        private readonly Semaphore m_PonderDataSema = new Semaphore(1, 1);
+        private readonly SemaphoreSlim m_PonderDataSema = new SemaphoreSlim(1, 1);
         private CancellationTokenSource m_EngineMoveCts;
 
         #region events
@@ -302,19 +303,15 @@ namespace ChessLib
             ToMove = Colors.White;
             KingCastling = new List<Colors>();
             QueenCastling = new List<Colors>();
-            FullMoveNumber = 0;
+            FullMoveNumber = 1;
 
-            m_WhiteTimer.Elapsed += OnWhiteTimerElapsed;
-            m_BlackTimer.Elapsed += OnBlackTimerElapsed;
+            m_ClockTimer.Elapsed += OnClockTimerElapsed;
         }
 
         public void Dispose()
         {
-            m_WhiteTimer.Stop();
-            m_WhiteTimer.Dispose();
-
-            m_BlackTimer.Stop();
-            m_BlackTimer.Dispose();
+            StopClock();
+            m_ClockTimer.Dispose();
         } // Dispose
 
         #region public properties
@@ -478,37 +475,15 @@ namespace ChessLib
                 Board.Init(settings.IsChess960);
                 KingCastling = new List<Colors>() { Colors.White, Colors.Black };
                 QueenCastling = new List<Colors>() { Colors.White, Colors.Black };
+                FullMoveNumber = 1;
                 InitialFenPosition = GetFenString();
             } else {
-                string fenString = settings.InitialFenPosition;
+                string fenString = settings.InitialFenPosition.Trim();
                 while (fenString.IndexOf("  ", StringComparison.Ordinal) >= 0)
                     fenString = fenString.Replace("  ", " ");
 
-                Board.InitFromFenString(fenString);
                 InitialFenPosition = fenString;
-                string[] parts = fenString.Split(' ');
-                ToMove = parts[1] == "w" ? Colors.White : Colors.Black;
-
-                if (parts.Length > 2) {
-                    KingCastling.Clear();
-                    QueenCastling.Clear();
-                    if (parts[2].Contains("K"))
-                        KingCastling.Add(Colors.White);
-                    if (parts[2].Contains("Q"))
-                        QueenCastling.Add(Colors.White);
-                    if (parts[2].Contains("k"))
-                        KingCastling.Add(Colors.Black);
-                    if (parts[2].Contains("q"))
-                        QueenCastling.Add(Colors.Black);
-                }
-
-                if (parts.Length > 3 && parts[3] != "-")
-                    EnPassant = parts[3];
-
-                if (parts.Length > 4)
-                    HalfMoveClock = int.Parse(parts[4]);
-                if (parts.Length > 5)
-                    FullMoveNumber = int.Parse(parts[5]);
+                SetStatusFromFen(fenString);
             }
 
             var kingSquare = Board.GetKingSquare(Colors.White);
@@ -517,9 +492,9 @@ namespace ChessLib
             if (QueenCastling.Contains(Colors.White))
                 WhiteQueenCastlingMove = $"{kingSquare.Notation.ToLower()}c1";
             kingSquare = Board.GetKingSquare(Colors.Black);
-            if (KingCastling.Contains(Colors.White))
+            if (KingCastling.Contains(Colors.Black))
                 BlackKingCastlingMove = $"{kingSquare.Notation.ToLower()}g8";
-            if (QueenCastling.Contains(Colors.White))
+            if (QueenCastling.Contains(Colors.Black))
                 BlackQueenCastlingMove = $"{kingSquare.Notation.ToLower()}c8";
 
             if (settings.MaximumTime.HasValue) {
@@ -540,17 +515,11 @@ namespace ChessLib
                 await InitEnginePlayers();
 
                 StartedTime = DateTime.UtcNow;
-                BlackTimer?.Invoke(this, EventArgs.Empty);
-                WhiteTimer?.Invoke(this, EventArgs.Empty);
-                if (FullMoveNumber > 0) {
-                    if (ToMove == Colors.White) {
-                        m_WhiteTimer.Start();
-                        m_BlackTimer.Stop();
-                    } else {
-                        m_WhiteTimer.Stop();
-                        m_BlackTimer.Start();
-                    }
-                }
+                RaiseClockEvent(Colors.Black);
+                RaiseClockEvent(Colors.White);
+                // The clock starts after the first move
+                if (Moves.Count > 0)
+                    StartClock(ToMove);
 
                 Status = Statuses.InProgress;
             }
@@ -559,8 +528,7 @@ namespace ChessLib
 
         public async Task<bool> Stop()
         {
-            m_WhiteTimer.Stop();
-            m_BlackTimer.Stop();
+            StopClock();
 
             Status = Statuses.Stopped;
 
@@ -586,12 +554,9 @@ namespace ChessLib
         {
             if (!Ended) {
                 Status = Statuses.Paused;
-                if (ToMovePlayer is HumanPlayer) {
-                    if (ToMovePlayer.Color == Colors.White)
-                        m_WhiteTimer.Stop();
-                    else
-                        m_BlackTimer.Stop();
-                }
+                // An engine keeps thinking, so its clock keeps running
+                if (ToMovePlayer is HumanPlayer)
+                    StopClock();
                 return true;
             }
             return false;
@@ -601,14 +566,8 @@ namespace ChessLib
         {
             if (Status == Statuses.Paused) {
                 Status = Statuses.InProgress;
-                if (ToMovePlayer is HumanPlayer) {
-                    if (FullMoveNumber > 0) {
-                        if (ToMovePlayer.Color == Colors.White)
-                            m_WhiteTimer.Start();
-                        else
-                            m_BlackTimer.Start();
-                    }
-                }
+                if (ToMovePlayer is HumanPlayer && Moves.Count > 0)
+                    StartClock(ToMove);
                 return true;
             }
             return false;
@@ -638,7 +597,7 @@ namespace ChessLib
                 moves.Add(m.Coordinate);
             }
 
-            m_PonderDataSema.WaitOne();
+            await m_PonderDataSema.WaitAsync();
             var ponderData = m_PonderData.FirstOrDefault(p => p.Player == ToMovePlayer);
             m_PonderDataSema.Release();
             if (ponderData != null) {
@@ -652,7 +611,7 @@ namespace ChessLib
                 }
                 ponderData.PonderTask.Dispose();
 
-                m_PonderDataSema.WaitOne();
+                await m_PonderDataSema.WaitAsync();
                 m_PonderData.Remove(ponderData);
                 m_PonderDataSema.Release();
             } else {
@@ -720,7 +679,7 @@ namespace ChessLib
 
             // Start pondering
             if (engineMove != null && !string.IsNullOrEmpty(engineMove.Ponder) && engineMove.Ponder != "0000" && enginePlayer.Engine is Uci && enginePlayer.Engine.IsPonderingEnabled()) {
-                m_PonderDataSema.WaitOne();
+                await m_PonderDataSema.WaitAsync();
                 ponderData = new PonderData()
                 {
                     Player = enginePlayer,
@@ -770,47 +729,47 @@ namespace ChessLib
                             confirmed = await CastlingConfirm.Invoke(this, EventArgs.Empty);
                     }
 
-                    if ((confirmed && move == WhiteKingCastlingMove) || move == BlackKingCastlingMove)
-                        move = "0-0";
-                    else if ((confirmed && move == WhiteQueenCastlingMove) || move == BlackQueenCastlingMove)
-                        move = "0-0-0";
+                    // Not confirmed: normal king move
+                    if (confirmed)
+                        move = move == WhiteKingCastlingMove || move == BlackKingCastlingMove ? "0-0" : "0-0-0";
                 }
             }
 
-            if (move == "0-0") {
-                // King castling
-                var moveRes = DoMoveKingCastling(move);
-                move = moveRes.Move;
-                res.AddRange(moveRes.Moves);
-            } else if (move == "0-0-0") {
-                // Queen castling
-                var moveRes = DoMoveQueenCastling(move);
-                move = moveRes.Move;
-                res.AddRange(moveRes.Moves);
-            } else {
-                var moveRes = await DoMoveNormal(move, skipAvailableSquaresCheck);
-                move = moveRes.Move;
-                promoted = moveRes.Promoted;
-                ambiguous = moveRes.Ambiguous;
-                res.AddRange(moveRes.Moves);
-            }
+            MoveResult moveRes;
+            if (move == "0-0" || move == "0-0-0")
+                moveRes = DoMoveCastling(move, move == "0-0");
+            else
+                moveRes = await DoMoveNormal(move, skipAvailableSquaresCheck);
+            move = moveRes.Move;
+            promoted = moveRes.Promoted;
+            ambiguous = moveRes.Ambiguous;
+            res.AddRange(moveRes.Moves);
+
+            // The mover's clock stops when the move is done
+            var mover = ToMove;
+            StopClock();
+
+            // Update the status for the next player
+            ToMove = mover == Colors.White ? Colors.Black : Colors.White;
+            if (mover == Colors.Black)
+                FullMoveNumber++;
+            if (res.Count == 1 && (res[0].CapturedPiece != null || res[0].Piece.Type == Piece.Pieces.Pawn || promoted))
+                HalfMoveClock = 0;
+            else
+                HalfMoveClock++;
 
             // Count the position for the draw
-            string fen = Board.GetFenString();
-            int count;
-            if (Positions.TryGetValue(fen, out count))
-                Positions[fen] = count + 1;
-            else
-                Positions[fen] = 1;
+            CountPosition(GetPositionKey(GetFenString()));
 
             if (checkEndGame) {
                 // Check game ended
-                var nextTurn = ToMove == Colors.White ? Colors.Black : Colors.White;
-                if (await IsCheckmate(nextTurn)) {
+                var inCheck = IsInCheck(ToMove);
+                var hasValidMoves = HasValidMoves(ToMove);
+                if (inCheck && !hasValidMoves) {
                     Status = Statuses.Ended;
                     Result = Results.Checkmate;
-                    Winner = ToMove;
-                } else if (await IsStalemate(nextTurn)) {
+                    Winner = mover;
+                } else if (!hasValidMoves) {
                     Status = Statuses.Ended;
                     Result = Results.Stalemate;
                     Winner = null;
@@ -824,34 +783,19 @@ namespace ChessLib
                     await StopPondering();
             }
 
-            var timeStamp = DateTime.UtcNow;
-            if (ToMove == Colors.White) {
-                ToMove = Colors.Black;
-                if (Status == Statuses.InProgress || Status == Statuses.Paused) {
-                    if (Status == Statuses.InProgress)
-                        m_BlackTimer.Start();
+            if (Status == Statuses.InProgress || Status == Statuses.Paused) {
+                if (mover == Colors.White)
                     WhiteTimeLeftMilliSecs += WhiteIncrementMilliSecs;
-                    WhiteTimer?.Invoke(this, EventArgs.Empty);
-                }
-                m_WhiteTimer.Stop();
-            } else {
-                ToMove = Colors.White;
-                if (Status == Statuses.InProgress || Status == Statuses.Paused) {
-                    if (Status == Statuses.InProgress)
-                        m_WhiteTimer.Start();
+                else
                     BlackTimeLeftMilliSecs += BlackIncrementMilliSecs;
-                    BlackTimer?.Invoke(this, EventArgs.Empty);
-                }
-                m_BlackTimer.Stop();
+                if (Status == Statuses.InProgress)
+                    StartClock(ToMove);
+                RaiseClockEvent(mover);
             }
+
+            var timeStamp = DateTime.UtcNow;
             foreach (var m in res)
                 m.Timestamp = timeStamp;
-
-            FullMoveNumber++;
-            if (res.Count == 1 && (res[0].CapturedPiece != null || res[0].Piece.Type == Piece.Pieces.Pawn))
-                HalfMoveClock = 0;
-            else
-                HalfMoveClock++;
 
             MoveNotation moveNotation = new MoveNotation()
             {
@@ -864,18 +808,18 @@ namespace ChessLib
             SetAlgebraicNotation(moveNotation, move, res, promoted, ambiguous);
 
             moveNotation.Fen = GetFenString();
+            // Copies: the live lists change with the next moves
             moveNotation.GameStatus = new GameStatus()
             {
-                KingCastling = KingCastling,
-                QueenCastling = QueenCastling,
+                KingCastling = new List<Colors>(KingCastling),
+                QueenCastling = new List<Colors>(QueenCastling),
                 WhiteTimeMilliSecs = WhiteTimeMilliSecs,
                 BlackTimeMilliSecs = BlackTimeMilliSecs,
                 WhiteTimeLeftMilliSecs = WhiteTimeLeftMilliSecs,
                 BlackTimeLeftMilliSecs = BlackTimeLeftMilliSecs,
                 HalfMoveClock = HalfMoveClock,
                 FullMoveNumber = FullMoveNumber,
-                EnPassant = EnPassant,
-                Positions = Positions
+                EnPassant = EnPassant
             };
             Moves.Add(moveNotation);
             return res;
@@ -893,8 +837,7 @@ namespace ChessLib
             if (toRemove > Moves.Count)
                 return false;
 
-            m_WhiteTimer.Stop();
-            m_BlackTimer.Stop();
+            StopClock();
 
             if (m_EngineMoveCts != null) {
                 m_EngineMoveCts.Cancel();
@@ -902,6 +845,8 @@ namespace ChessLib
                 while (m_EngineMoveCts != null)
                     await Task.Delay(10);
             }
+            // The engine is pondering a position that will not exist anymore
+            await StopPondering();
 
             // CECP
             if (ep?.Engine is Cecp cecp) {
@@ -911,69 +856,31 @@ namespace ChessLib
                     await cecp.Remove();
             }
 
-            FullMoveNumber -= toRemove;
-            while (toRemove-- > 0) {
-                var trm = Moves.Last();
-                Moves.Remove(trm);
-            }
+            Moves.RemoveRange(Moves.Count - toRemove, toRemove);
 
-            var lastMove = Moves.Count > 0 ? Moves.Last() : null;
-            ToMove = Colors.White;
-            if (lastMove?.Color == Colors.White)
-                ToMove = Colors.Black;
+            // Restore board, side to move, castling, en passant and counters
+            // from the FEN of the last move (or the initial position)
+            var lastMove = Moves.LastOrDefault();
+            SetStatusFromFen(lastMove?.Fen ?? InitialFenPosition);
+            RebuildPositions();
 
-            // Restore game status
-            HalfMoveClock = lastMove?.GameStatus.HalfMoveClock ?? 0;
-            FullMoveNumber = lastMove?.GameStatus.FullMoveNumber ?? 0;
+            int? initialTime = Settings.MaximumTime.HasValue ? (int)Settings.MaximumTime.Value.TotalMilliseconds : (int?)null;
             WhiteTimeMilliSecs = lastMove?.GameStatus.WhiteTimeMilliSecs ?? 0;
             BlackTimeMilliSecs = lastMove?.GameStatus.BlackTimeMilliSecs ?? 0;
-            WhiteTimeLeftMilliSecs = lastMove?.GameStatus.WhiteTimeLeftMilliSecs ??
-                                     (Settings.MaximumTime.HasValue
-                                         ? (int)Settings.MaximumTime.Value.TotalMilliseconds
-                                         : 0);
-            BlackTimeLeftMilliSecs = lastMove?.GameStatus.BlackTimeLeftMilliSecs ??
-                                     (Settings.MaximumTime.HasValue
-                                         ? (int)Settings.MaximumTime.Value.TotalMilliseconds
-                                         : 0);
-            KingCastling = lastMove?.GameStatus.KingCastling ?? new List<Colors>() { Colors.White, Colors.Black };
-            QueenCastling = lastMove?.GameStatus.QueenCastling ?? new List<Colors>() { Colors.White, Colors.Black };
-            EnPassant = lastMove?.GameStatus.EnPassant ?? string.Empty;
-            Positions = lastMove?.GameStatus.Positions ?? new Dictionary<string, int>();
+            WhiteTimeLeftMilliSecs = lastMove != null ? lastMove.GameStatus.WhiteTimeLeftMilliSecs : initialTime;
+            BlackTimeLeftMilliSecs = lastMove != null ? lastMove.GameStatus.BlackTimeLeftMilliSecs : initialTime;
 
-            Board.InitFromFenString(lastMove?.Fen ?? InitialFenPosition);
-
-            if (Moves.Count > 0) {
-                if (ToMove == Colors.White)
-                    m_WhiteTimer.Start();
-                else
-                    m_BlackTimer.Start();
-            }
-            BlackTimer?.Invoke(this, EventArgs.Empty);
-            WhiteTimer?.Invoke(this, EventArgs.Empty);
+            if (Moves.Count > 0)
+                StartClock(ToMove);
+            RaiseClockEvent(Colors.Black);
+            RaiseClockEvent(Colors.White);
             return true;
         } // UndoLastHumanPlayerMove
 
         public async Task<bool> Resign()
         {
             if (!Ended) {
-                m_WhiteTimer.Stop();
-                m_BlackTimer.Stop();
-                Status = Statuses.Ended;
-                Result = Results.Resignation;
-                Winner = ToMovePlayer.Color == Colors.White ? Colors.Black : Colors.White;
-
-                var move = Moves.Count > 0 ? Moves.Last() : null;
-                if (move != null) {
-                    if (Winner == Colors.White) {
-                        move.ShortAlgebraic = $"{move.ShortAlgebraic} 1-0";
-                        move.LongAlgebraic = $"{move.LongAlgebraic} 1-0";
-                    } else {
-                        move.ShortAlgebraic = $"{move.ShortAlgebraic} 0-1";
-                        move.LongAlgebraic = $"{move.LongAlgebraic} 0-1";
-                    }
-                }
-
-                await StopPondering();
+                await EndGame(Results.Resignation, ToMove == Colors.White ? Colors.Black : Colors.White);
                 return true;
             }
 
@@ -1053,9 +960,9 @@ namespace ChessLib
                 toSquare.Piece.Moved = true;
                 startSquare.Piece = null;
 
-                // EnPassant capture
+                // EnPassant capture (direction from the pawn color: ToMove can be the other player)
                 if (toSquare.Notation == EnPassant && toSquare.Piece.Type == Piece.Pieces.Pawn) {
-                    if (ToMove == Colors.White)
+                    if (toSquare.Piece.Color == Colors.White)
                         enPassantSquare = Board.GetSquare($"{toSquare.File}{toSquare.Rank - 1}");
                     else
                         enPassantSquare = Board.GetSquare($"{toSquare.File}{toSquare.Rank + 1}");
@@ -1085,14 +992,8 @@ namespace ChessLib
         /// <returns></returns>
         public bool IsAttacked(Board.Square square, Colors pieceColor)
         {
-            foreach (var f in Board.Squares) {
-                if (f.Piece != null && f.Piece.Color != pieceColor) {
-                    var af = GetAvailableSquaresPrimitive(f, true);
-                    if (af.Contains(square))
-                        return true;
-                }
-            }
-            return false;
+            var attackerColor = pieceColor == Colors.White ? Colors.Black : Colors.White;
+            return GetAttackers(square, attackerColor).Any();
         } // IsAttacked
 
         /// <summary>
@@ -1102,25 +1003,11 @@ namespace ChessLib
         /// <returns>Dictionary with attack counts per color</returns>
         public Dictionary<Colors, int> GetSquareAttackCount(Board.Square square)
         {
-            var result = new Dictionary<Colors, int>
+            return new Dictionary<Colors, int>
             {
-                { Colors.White, 0 },
-                { Colors.Black, 0 }
+                { Colors.White, GetAttackers(square, Colors.White).Count() },
+                { Colors.Black, GetAttackers(square, Colors.Black).Count() }
             };
-
-            foreach (var sq in Board.Squares)
-            {
-                if (sq.Piece != null)
-                {
-                    var availableMoves = GetAvailableSquaresPrimitive(sq, true);
-                    if (availableMoves.Contains(square))
-                    {
-                        result[sq.Piece.Color]++;
-                    }
-                }
-            }
-
-            return result;
         } // GetSquareAttackCount
 
         /// <summary>
@@ -1131,35 +1018,53 @@ namespace ChessLib
         /// <returns>List of pieces that can attack this square</returns>
         public List<Piece> GetAttackingPieces(Board.Square square, Colors attackerColor)
         {
-            var result = new List<Piece>();
-
-            foreach (var sq in Board.Squares)
-            {
-                if (sq.Piece != null && sq.Piece.Color == attackerColor)
-                {
-                    var availableMoves = GetAvailableSquaresPrimitive(sq, true);
-                    if (availableMoves.Contains(square))
-                    {
-                        result.Add(sq.Piece);
-                    }
-                }
-            }
-
-            return result;
+            return GetAttackers(square, attackerColor).Select(s => s.Piece).ToList();
         } // GetAttackingPieces
+
+        /// <summary>
+        /// Get the squares of the pieces of the given color attacking a square
+        /// </summary>
+        private IEnumerable<Board.Square> GetAttackers(Board.Square square, Colors attackerColor)
+        {
+            return Board.Squares
+                .Where(s => s.Piece != null && s.Piece.Color == attackerColor)
+                .ToList()
+                .Where(s => GetAttackedSquares(s).Contains(square));
+        } // GetAttackers
+
+        /// <summary>
+        /// Get the squares attacked by a piece.
+        /// Unlike the available squares, pawns attack only diagonally (also empty squares) and kings do not castle.
+        /// </summary>
+        private List<Board.Square> GetAttackedSquares(Board.Square square)
+        {
+            var piece = square.Piece;
+            if (piece.Type != Piece.Pieces.Pawn)
+                return GetAvailableSquaresPrimitive(square, true);
+
+            var res = new List<Board.Square>();
+            var rank = square.Rank + (piece.Color == Colors.White ? 1 : -1);
+            if (rank < 1 || rank > 8)
+                return res;
+
+            foreach (var file in new[] { Board.GetPreviousFile(square.File), Board.GetNextFile(square.File) }) {
+                if (file == null)
+                    continue;
+                var target = Board.GetSquare($"{file}{rank}");
+                if (target.Piece == null || target.Piece.Color != piece.Color)
+                    res.Add(target);
+            }
+            return res;
+        } // GetAttackedSquares
 
         /// <summary>
         /// Check if the given color is in checkmate
         /// </summary>
         /// <param name="color"></param>
         /// <returns></returns>
-        public async Task<bool> IsCheckmate(Colors color)
+        public Task<bool> IsCheckmate(Colors color)
         {
-            var kingSquare = Board.GetKingSquare(color);
-            if (IsAttacked(kingSquare, color))
-                return !await HasValidMoves(color);
-
-            return false;
+            return Task.FromResult(IsInCheck(color) && !HasValidMoves(color));
         } // IsCheckmate
 
         /// <summary>
@@ -1167,24 +1072,26 @@ namespace ChessLib
         /// </summary>
         /// <param name="color"></param>
         /// <returns></returns>
-        public async Task<bool> IsStalemate(Colors color)
+        public Task<bool> IsStalemate(Colors color)
         {
-            var kingSquare = Board.GetKingSquare(color);
-            if (!IsAttacked(kingSquare, color))
-                return !await HasValidMoves(color);
-
-            return false;
+            return Task.FromResult(!IsInCheck(color) && !HasValidMoves(color));
         } // IsStalemate
 
+        /// <summary>
+        /// Check if the current position is a draw
+        /// (repetition, 75-move rule, insufficient material)
+        /// </summary>
         public bool IsDraw()
         {
             // Position repetition
-            string fen = Board.GetFenString();
-            int count;
-            if (Settings.DrawForRepetition > 0 && Positions.TryGetValue(fen, out count)) {
+            if (Settings.DrawForRepetition > 0 && Positions.TryGetValue(GetPositionKey(GetFenString()), out var count)) {
                 if (count >= Settings.DrawForRepetition)
                     return true;
             }
+
+            // 75-move rule (automatic draw, like the fivefold repetition)
+            if (HalfMoveClock >= 150)
+                return true;
 
             var white = Board.GetPieces(Colors.White);
             var black = Board.GetPieces(Colors.Black);
@@ -1238,15 +1145,18 @@ namespace ChessLib
         /// <returns></returns>
         public static async Task<Game> Load(string file)
         {
-            using (Stream sr = new FileStream(file, FileMode.Open, FileAccess.Read)) {
-                var data = new byte[sr.Length];
-                await sr.ReadAsync(data, 0, data.Length);
-                var str = UnZip(data);
+            using (Stream sr = new FileStream(file, FileMode.Open, FileAccess.Read))
+            using (var ms = new MemoryStream()) {
+                // A single ReadAsync is not guaranteed to read the whole file
+                await sr.CopyToAsync(ms);
+                var str = UnZip(ms.ToArray());
                 var res = JsonConvert.DeserializeObject<Game>(str, m_SerializerSettings);
                 if (res == null)
                     throw new Exception("Failed to load file");
 
                 res.FileName = file;
+                // Files saved by older versions use a different position key
+                res.RebuildPositions();
                 return res;
             }
         } // Load
@@ -1380,10 +1290,11 @@ namespace ChessLib
 
             foreach (var m in pgn.Moves) {
                 var an = res.GetCoordinateNotation(res.ToMove, m.Notation, out var promotion, out var annotation);
-
-                var movedPieces = await res.DoMove(an, false, true);
+                // The promotion is part of the move, so FEN and notation use the right piece
                 if (promotion != '\0')
-                    movedPieces[0].Piece.Type = Piece.GetTypeFromAcronym(promotion);
+                    an = $"{an}{char.ToLower(promotion)}";
+
+                await res.DoMove(an, false, true);
 
                 if (!string.IsNullOrEmpty(m.Comment))
                     res.Moves.Last().Comment = m.Comment;
@@ -1392,27 +1303,21 @@ namespace ChessLib
                     res.Moves.Last().Annotation = annotation;
             }
 
-            if (pgn.Result == "1-0") {
+            // PGN gives only the score: the reason comes from the final position
+            if (pgn.Result == "1-0" || pgn.Result == "0-1") {
                 res.Status = Statuses.Ended;
-                res.Result = Results.Checkmate;
-                res.Winner = Colors.White;
-            } else if (pgn.Result == "0-1") {
-                res.Status = Statuses.Ended;
-                res.Result = Results.Checkmate;
-                res.Winner = Colors.Black;
+                res.Result = await res.IsCheckmate(res.ToMove) ? Results.Checkmate : Results.Resignation;
+                res.Winner = pgn.Result == "1-0" ? Colors.White : Colors.Black;
             } else if (pgn.Result == "1/2-1/2") {
                 res.Status = Statuses.Ended;
-                res.Result = Results.Draw;
+                res.Result = await res.IsStalemate(res.ToMove) ? Results.Stalemate : Results.Draw;
             } else if (pgn.Result == "*" && !starAsAborted) {
                 res.Status = Statuses.Ended;
                 res.Result = Results.Aborted;
             }
 
-            if (!string.IsNullOrEmpty(pgn.Result)) {
-                var lm = res.Moves.Last();
-                lm.ShortAlgebraic = $"{lm.ShortAlgebraic} {pgn.Result}";
-                lm.LongAlgebraic = $"{lm.LongAlgebraic} {pgn.Result}";
-            }
+            if (!string.IsNullOrEmpty(pgn.Result))
+                res.AppendResultToLastMove(pgn.Result);
             return res;
         } // LoadFromPgn
 
@@ -1578,14 +1483,17 @@ namespace ChessLib
 
         public async Task<bool> StopPondering()
         {
-            m_PonderDataSema.WaitOne();
-            foreach (var pd in m_PonderData) {
-                await pd.Player.Engine.StopCommand();
-                await pd.PonderTask;
-                pd.PonderTask.Dispose();
+            await m_PonderDataSema.WaitAsync();
+            try {
+                foreach (var pd in m_PonderData) {
+                    await pd.Player.Engine.StopCommand();
+                    await pd.PonderTask;
+                    pd.PonderTask.Dispose();
+                }
+                m_PonderData.Clear();
+            } finally {
+                m_PonderDataSema.Release();
             }
-            m_PonderData.Clear();
-            m_PonderDataSema.Release();
             return true;
         } // StopPondering
 
@@ -1596,6 +1504,59 @@ namespace ChessLib
         } // Copy
 
         #region private operations
+        /// <summary>
+        /// Sets the board and the game status from a FEN string
+        /// </summary>
+        private void SetStatusFromFen(string fen)
+        {
+            Board.InitFromFenString(fen);
+            string[] parts = fen.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+            ToMove = parts.Length > 1 && parts[1] == "b" ? Colors.Black : Colors.White;
+
+            KingCastling = new List<Colors>();
+            QueenCastling = new List<Colors>();
+            if (parts.Length > 2) {
+                if (parts[2].Contains("K"))
+                    KingCastling.Add(Colors.White);
+                if (parts[2].Contains("Q"))
+                    QueenCastling.Add(Colors.White);
+                if (parts[2].Contains("k"))
+                    KingCastling.Add(Colors.Black);
+                if (parts[2].Contains("q"))
+                    QueenCastling.Add(Colors.Black);
+            }
+
+            EnPassant = parts.Length > 3 && parts[3] != "-" ? parts[3].ToUpper() : string.Empty;
+            HalfMoveClock = parts.Length > 4 && int.TryParse(parts[4], out var halfMoves) ? halfMoves : 0;
+            FullMoveNumber = parts.Length > 5 && int.TryParse(parts[5], out var fullMoves) && fullMoves > 0 ? fullMoves : 1;
+        } // SetStatusFromFen
+
+        /// <summary>
+        /// Gets the key identifying a position for the repetition rule:
+        /// pieces, side to move, castling rights and en passant square
+        /// </summary>
+        private static string GetPositionKey(string fen)
+        {
+            var parts = fen.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+            return string.Join(" ", parts.Take(4));
+        } // GetPositionKey
+
+        /// <summary>
+        /// Rebuilds the position counters from the moves
+        /// </summary>
+        private void RebuildPositions()
+        {
+            Positions = new Dictionary<string, int>();
+            foreach (var m in Moves)
+                CountPosition(GetPositionKey(m.Fen));
+        } // RebuildPositions
+
+        private void CountPosition(string key)
+        {
+            Positions.TryGetValue(key, out var count);
+            Positions[key] = count + 1;
+        } // CountPosition
+
         private async Task<bool> InitEnginePlayers()
         {
             foreach (var p in Settings.Players) {
@@ -1607,10 +1568,9 @@ namespace ChessLib
                     // Start engine
                     ep.Engine.PlayAs = ep.Color;
                     await ep.Engine.Start();
-                    ep.Engine.Error += (s, args) =>
-                    {
-                        EngineError?.Invoke(this, args);
-                    };
+                    // Subscribe once also when the game is started again
+                    ep.Engine.Error -= OnEngineError;
+                    ep.Engine.Error += OnEngineError;
 
                     // Chess960 option
                     var chess960Option = ep.Engine.GetChess960Option();
@@ -1647,6 +1607,11 @@ namespace ChessLib
             return true;
         } // InitEnginePlayers
 
+        private void OnEngineError(object sender, string error)
+        {
+            EngineError?.Invoke(this, error);
+        } // OnEngineError
+
         private async Task<EngineBase.BestMove> PonderMove(EnginePlayer enginePlayer, string move, Action<EngineBase, string> outputCallback = null)
         {
             List<string> moves = new List<string>();
@@ -1664,74 +1629,128 @@ namespace ChessLib
             return res;
         } // PonderMove
 
-        private async Task<bool> HasValidMoves(Colors color)
+        /// <summary>
+        /// Checks if the given color has at least one legal move
+        /// </summary>
+        private bool HasValidMoves(Colors color)
         {
-            // Copy the game to check moves
-            var tempGame = JsonConvert.DeserializeObject<Game>(JsonConvert.SerializeObject(this, m_SerializerSettings), m_SerializerSettings);
-            tempGame.ToMove = color;
-            foreach (var square in Board.Squares) {
-                if (square.Piece?.Color == color) {
-                    var squares = GetAvailableSquares(square);
-                    foreach (var toSquare in squares) {
-                        try {
-                            await tempGame.DoMove($"{square.Notation}{toSquare.Notation}", false);
-                            return true;
-                        } catch {
-                            // ignored
-                        }
-                    }
-                }
-            }
-            return false;
+            // GetAvailableSquares already removes the moves leaving the king in check
+            return Board.Squares
+                .Where(s => s.Piece?.Color == color)
+                .ToList()
+                .Any(s => GetAvailableSquares(s).Any(to => to.Notation != s.Notation));
         } // HasValidMoves
 
-        private async void OnBlackTimerElapsed(object sender, System.Timers.ElapsedEventArgs e)
+        private bool IsInCheck(Colors color)
         {
-            BlackTimeMilliSecs += 100;
-            BlackTimeLeftMilliSecs -= 100;
-            // Sudden death
-            if (BlackTimeLeftMilliSecs <= 0 && (!Settings.TrainingMode || Settings.HumanPlayerColor != Colors.Black)) {
-                m_WhiteTimer.Stop();
-                m_BlackTimer.Stop();
+            var kingSquare = Board.GetKingSquare(color);
+            return IsAttacked(kingSquare, color);
+        } // IsInCheck
 
-                BlackTimeLeftMilliSecs = 0;
-                Status = Statuses.Ended;
-                Result = Results.Timeout;
-                Winner = Colors.White;
-                await StopPondering();
+        #region clock
+        /// <summary>
+        /// Starts the clock of the given color
+        /// </summary>
+        private void StartClock(Colors color)
+        {
+            lock (m_ClockLock) {
+                ChargeClock();
+                m_RunningClock = color;
+                m_ClockWatch.Restart();
+            }
+            m_ClockTimer.Start();
+        } // StartClock
 
-                var move = Moves.Last();
-                if (move != null) {
-                    move.ShortAlgebraic = $"{move.ShortAlgebraic} 1-0";
-                    move.LongAlgebraic = $"{move.LongAlgebraic} 1-0";
+        /// <summary>
+        /// Stops the running clock charging the elapsed time to its player
+        /// </summary>
+        private void StopClock()
+        {
+            m_ClockTimer.Stop();
+            lock (m_ClockLock) {
+                ChargeClock();
+                m_RunningClock = null;
+                m_ClockWatch.Reset();
+            }
+        } // StopClock
+
+        /// <summary>
+        /// Charges the time elapsed since the last update to the running clock.
+        /// Must be called holding <see cref="m_ClockLock"/>
+        /// </summary>
+        private void ChargeClock()
+        {
+            if (m_RunningClock == null)
+                return;
+
+            var elapsed = (int)m_ClockWatch.ElapsedMilliseconds;
+            m_ClockWatch.Restart();
+            if (m_RunningClock == Colors.White) {
+                WhiteTimeMilliSecs += elapsed;
+                WhiteTimeLeftMilliSecs -= elapsed;
+            } else {
+                BlackTimeMilliSecs += elapsed;
+                BlackTimeLeftMilliSecs -= elapsed;
+            }
+        } // ChargeClock
+
+        private void RaiseClockEvent(Colors color)
+        {
+            if (color == Colors.White)
+                WhiteTimer?.Invoke(this, EventArgs.Empty);
+            else
+                BlackTimer?.Invoke(this, EventArgs.Empty);
+        } // RaiseClockEvent
+
+        private async void OnClockTimerElapsed(object sender, System.Timers.ElapsedEventArgs e)
+        {
+            Colors color;
+            bool timeout;
+            lock (m_ClockLock) {
+                // The timer can fire once more after being stopped
+                if (m_RunningClock == null)
+                    return;
+
+                color = m_RunningClock.Value;
+                ChargeClock();
+                var timeLeft = color == Colors.White ? WhiteTimeLeftMilliSecs : BlackTimeLeftMilliSecs;
+                // Sudden death (in training mode the human player has unlimited time)
+                timeout = timeLeft <= 0 && (!Settings.TrainingMode || Settings.HumanPlayerColor != color);
+                if (timeout) {
+                    if (color == Colors.White)
+                        WhiteTimeLeftMilliSecs = 0;
+                    else
+                        BlackTimeLeftMilliSecs = 0;
                 }
             }
-            BlackTimer?.Invoke(this, EventArgs.Empty);
-        } // BlackTimerElapsed
 
-        private async void OnWhiteTimerElapsed(object sender, System.Timers.ElapsedEventArgs e)
+            if (timeout)
+                await EndGame(Results.Timeout, color == Colors.White ? Colors.Black : Colors.White);
+            RaiseClockEvent(color);
+        } // OnClockTimerElapsed
+        #endregion
+
+        /// <summary>
+        /// Ends the game (resignation or timeout) adding the result to the last move
+        /// </summary>
+        private async Task EndGame(Results result, Colors winner)
         {
-            WhiteTimeMilliSecs += 100;
-            WhiteTimeLeftMilliSecs -= 100;
-            // Sudden death
-            if (WhiteTimeLeftMilliSecs <= 0 && (!Settings.TrainingMode || Settings.HumanPlayerColor != Colors.White)) {
-                m_WhiteTimer.Stop();
-                m_BlackTimer.Stop();
+            StopClock();
+            Status = Statuses.Ended;
+            Result = result;
+            Winner = winner;
+            AppendResultToLastMove(winner == Colors.White ? "1-0" : "0-1");
+            await StopPondering();
+        } // EndGame
 
-                WhiteTimeLeftMilliSecs = 0;
-                Status = Statuses.Ended;
-                Result = Results.Timeout;
-                Winner = Colors.Black;
-                await StopPondering();
-
-                var move = Moves.Last();
-                if (move != null) {
-                    move.ShortAlgebraic = $"{move.ShortAlgebraic} 0-1";
-                    move.LongAlgebraic = $"{move.LongAlgebraic} 0-1";
-                }
+        private void AppendResultToLastMove(string result)
+        {
+            var move = Moves.LastOrDefault();
+            if (move != null) {
+                move.ShortAlgebraic = $"{move.ShortAlgebraic} {result}";
+                move.LongAlgebraic = $"{move.LongAlgebraic} {result}";
             }
-            WhiteTimer?.Invoke(this, EventArgs.Empty);
-        } // WhiteTimerElapsed
+        } // AppendResultToLastMove
 
         /// <summary>
         /// Return all the available squares for a piece.
@@ -1857,8 +1876,7 @@ namespace ChessLib
         /// <returns></returns>
         private Board.Square GetKingRook(Colors color)
         {
-            return Board.Squares.FirstOrDefault(s => s.Piece != null && !s.Piece.Moved && s.Piece.Type == Piece.Pieces.Rook
-                                                     && s.Piece.Color == color && s.File > 'E');
+            return GetCastlingRook(color, true);
         } // GetKingRook
 
         /// <summary>
@@ -1868,9 +1886,42 @@ namespace ChessLib
         /// <returns></returns>
         private Board.Square GetQueenRook(Colors color)
         {
-            return Board.Squares.FirstOrDefault(s => s.Piece != null && !s.Piece.Moved && s.Piece.Type == Piece.Pieces.Rook
-                                                     && s.Piece.Color == color && s.File < 'E');
+            return GetCastlingRook(color, false);
         } // GetQueenRook
+
+        /// <summary>
+        /// Removes the castling right of a color if the square holds one of its castling rooks
+        /// </summary>
+        private void RemoveCastlingForRook(Board.Square square, Colors color)
+        {
+            if (square.Piece?.Type != Piece.Pieces.Rook || square.Piece.Color != color)
+                return;
+
+            if (KingCastling.Contains(color) && GetKingRook(color) == square)
+                KingCastling.Remove(color);
+            if (QueenCastling.Contains(color) && GetQueenRook(color) == square)
+                QueenCastling.Remove(color);
+        } // RemoveCastlingForRook
+
+        /// <summary>
+        /// Return the square of the unmoved rook on the back rank, on the given side of the king.
+        /// Uses the king file and not a fixed file to support Chess960.
+        /// </summary>
+        private Board.Square GetCastlingRook(Colors color, bool kingSide)
+        {
+            var kingSquare = Board.GetKingSquare(color);
+            if (kingSquare == null)
+                return null;
+
+            // The castling rook is the outermost one: after an undo or a FEN position
+            // another rook on the same side is not marked as moved
+            var rank = color == Colors.White ? 1 : 8;
+            var rooks = Board.Squares.Where(s => s.Rank == rank && s.Piece != null && !s.Piece.Moved
+                                                 && s.Piece.Type == Piece.Pieces.Rook && s.Piece.Color == color
+                                                 && (kingSide ? s.File > kingSquare.File : s.File < kingSquare.File))
+                .OrderBy(s => s.File);
+            return kingSide ? rooks.LastOrDefault() : rooks.FirstOrDefault();
+        } // GetCastlingRook
 
         private List<Board.Square> GetAvailableSquaresPawn(Board.Square startSquare)
         {
@@ -2185,79 +2236,56 @@ namespace ChessLib
             return res;
         } // GetAvailableSquaresRook
 
-        private MoveResult DoMoveKingCastling(string move)
+        /// <summary>
+        /// Castles the king of the player to move
+        /// </summary>
+        /// <param name="move">The move (0-0 or 0-0-0)</param>
+        /// <param name="kingSide">True for king side castling</param>
+        private MoveResult DoMoveCastling(string move, bool kingSide)
         {
             var res = new MoveResult();
 
-            if (!KingCastling.Contains(ToMove))
+            if (!(kingSide ? KingCastling : QueenCastling).Contains(ToMove))
                 throw new InvalidMoveException(move, "castling unavailable", GetFenString());
 
-            var kingSquare = Board.GetSquare(ToMove == Colors.White ? WhiteKingCastlingMove.Substring(0, 2) : BlackKingCastlingMove.Substring(0, 2));
-            var rookSquare = GetKingRook(ToMove);
-            if (kingSquare.Piece == null || rookSquare.Piece == null ||
-                kingSquare.Piece.Type != Piece.Pieces.King || rookSquare.Piece.Type != Piece.Pieces.Rook)
+            string castlingMove;
+            if (kingSide)
+                castlingMove = ToMove == Colors.White ? WhiteKingCastlingMove : BlackKingCastlingMove;
+            else
+                castlingMove = ToMove == Colors.White ? WhiteQueenCastlingMove : BlackQueenCastlingMove;
+
+            var kingSquare = Board.GetSquare(castlingMove.Substring(0, 2));
+            var rookSquare = kingSide ? GetKingRook(ToMove) : GetQueenRook(ToMove);
+            if (kingSquare.Piece?.Type != Piece.Pieces.King || rookSquare?.Piece?.Type != Piece.Pieces.Rook)
                 throw new InvalidMoveException(move, "cannot castle", GetFenString());
 
-            var kingToSquare = Board.GetSquare(ToMove == Colors.White ? WhiteKingCastlingMove.Substring(2, 2) : BlackKingCastlingMove.Substring(2, 2));
-            var rookToSquare = Board.GetSquare(ToMove == Colors.White ? "f1" : "f8");
+            var rank = ToMove == Colors.White ? 1 : 8;
+            var kingToSquare = Board.GetSquare($"{(kingSide ? 'g' : 'c')}{rank}");
+            var rookToSquare = Board.GetSquare($"{(kingSide ? 'f' : 'd')}{rank}");
             if (!CanCastle(ToMove, kingSquare.File, kingToSquare.File))
                 throw new InvalidMoveException(move, "cannot castle", GetFenString());
 
-            kingToSquare.Piece = kingSquare.Piece;
-            kingToSquare.Piece.Moved = true;
-            if (kingSquare != kingToSquare)
-                kingSquare.Piece = null;
-            rookToSquare.Piece = rookSquare.Piece;
-            rookToSquare.Piece.Moved = true;
+            // Lift both pieces before placing them:
+            // in Chess960 the king or the rook can already be on the other piece target square
+            var king = kingSquare.Piece;
+            var rook = rookSquare.Piece;
+            kingSquare.Piece = null;
             rookSquare.Piece = null;
+            kingToSquare.Piece = king;
+            rookToSquare.Piece = rook;
+            king.Moved = true;
+            rook.Moved = true;
 
             EnPassant = string.Empty;
             KingCastling.Remove(ToMove);
             QueenCastling.Remove(ToMove);
 
-            res.Move = ToMove == Colors.White ? WhiteKingCastlingMove : BlackKingCastlingMove;
-            res.Moves.Add(new Move(kingToSquare.Piece, kingSquare, kingToSquare) { CoordinateNotation = $"{kingSquare.Notation.ToLower()}{kingToSquare.Notation.ToLower()}" });
-            res.Moves.Add(new Move(rookToSquare.Piece, rookSquare, rookToSquare) { CoordinateNotation = $"{rookSquare.Notation.ToLower()}{rookToSquare.Notation.ToLower()}" });
+            res.Move = castlingMove;
+            res.Moves.Add(new Move(king, kingSquare, kingToSquare) { CoordinateNotation = $"{kingSquare.Notation.ToLower()}{kingToSquare.Notation.ToLower()}" });
+            res.Moves.Add(new Move(rook, rookSquare, rookToSquare) { CoordinateNotation = $"{rookSquare.Notation.ToLower()}{rookToSquare.Notation.ToLower()}" });
 
             return res;
-        } // DoMoveKingCastling
-
-        private MoveResult DoMoveQueenCastling(string move)
-        {
-            var res = new MoveResult();
-
-            if (!QueenCastling.Contains(ToMove))
-                throw new InvalidMoveException(move, "castling unavailable", GetFenString());
-
-            var kingSquare = Board.GetSquare(ToMove == Colors.White ? WhiteQueenCastlingMove.Substring(0, 2) : BlackQueenCastlingMove.Substring(0, 2));
-            var rookSquare = GetQueenRook(ToMove);
-            if (kingSquare.Piece == null || rookSquare.Piece == null ||
-                kingSquare.Piece.Type != Piece.Pieces.King || rookSquare.Piece.Type != Piece.Pieces.Rook)
-                throw new InvalidMoveException(move, "cannot castle", GetFenString());
-
-            var kingToSquare = Board.GetSquare(ToMove == Colors.White ? "c1" : "c8");
-            var rookToSquare = Board.GetSquare(ToMove == Colors.White ? "d1" : "d8");
-            if (!CanCastle(ToMove, kingSquare.File, kingToSquare.File))
-                throw new InvalidMoveException(move, "cannot castle", GetFenString());
-
-            kingToSquare.Piece = kingSquare.Piece;
-            kingToSquare.Piece.Moved = true;
-            if (kingSquare != kingToSquare)
-                kingSquare.Piece = null;
-            rookToSquare.Piece = rookSquare.Piece;
-            rookToSquare.Piece.Moved = true;
-            rookSquare.Piece = null;
-
-            EnPassant = string.Empty;
-            KingCastling.Remove(ToMove);
-            QueenCastling.Remove(ToMove);
-
-            res.Move = ToMove == Colors.White ? WhiteQueenCastlingMove : BlackQueenCastlingMove;
-            res.Moves.Add(new Move(kingToSquare.Piece, kingSquare, kingToSquare) { CoordinateNotation = $"{kingSquare.Notation.ToLower()}{kingToSquare.Notation.ToLower()}" });
-            res.Moves.Add(new Move(rookToSquare.Piece, rookSquare, rookToSquare) { CoordinateNotation = $"{rookSquare.Notation.ToLower()}{rookToSquare.Notation.ToLower()}" });
-
-            return res;
-        } // DoMoveQueenCastling
+        } // DoMoveCastling
 
         private async Task<MoveResult> DoMoveNormal(string move, bool skipAvailableSquaresCheck)
         {
@@ -2324,34 +2352,22 @@ namespace ChessLib
                     res.Ambiguous.Add(f);
             }
 
+            // Moving or capturing a castling rook removes that castling: find them before the move
+            var opponent = ToMove == Colors.White ? Colors.Black : Colors.White;
+            RemoveCastlingForRook(fromSquare, ToMove);
+            RemoveCastlingForRook(toSquare, opponent);
+
             // From now on we must do the check with the move done
             toSquare.Piece = fromSquare.Piece;
             fromSquare.Piece = null;
             var tempMove = new Move(toSquare.Piece, fromSquare, toSquare) { CapturedPiece = captured };
 
-            // If we moved the king or the rook we cannot castle anymore
+            // If we moved the king we cannot castle anymore
             if (toSquare.Piece.Type == Piece.Pieces.King) {
                 KingCastling.Remove(ToMove);
                 QueenCastling.Remove(ToMove);
-            } else if (!toSquare.Piece.Moved && toSquare.Piece.Type == Piece.Pieces.Rook) {
-                if (fromSquare.File < Board.InitialKingSquare[(int)ToMove])
-                    QueenCastling.Remove(ToMove);
-                else if (fromSquare.File > Board.InitialKingSquare[(int)ToMove])
-                    KingCastling.Remove(ToMove);
             }
-
             toSquare.Piece.Moved = true;
-            // Capture the piece
-            if (captured != null) {
-                // If the captured pieces is a rook remove castling
-                if (captured.Type == Piece.Pieces.Rook && !captured.Moved) {
-                    var tempKingSquare = Board.GetKingSquare(captured.Color);
-                    if (tempKingSquare.File < toSquare.File)
-                        KingCastling.Remove(captured.Color);
-                    else
-                        QueenCastling.Remove(captured.Color);
-                }
-            }
 
             // Record en passant position
             if (toSquare.Piece.Type == Piece.Pieces.Pawn && Math.Abs(fromSquare.Rank - toSquare.Rank) == 2) {
@@ -2414,8 +2430,11 @@ namespace ChessLib
                         laMove = $"{move.From.Notation.ToLower()}{move.To.Notation.ToLower()}";
                     }
 
-                    if (promoted)
-                        aMove = $"{aMove}{move.Piece.Acronym}";
+                    // Standard notation: e8=Q
+                    if (promoted) {
+                        aMove = $"{aMove}={move.Piece.Acronym}";
+                        laMove = $"{laMove}={move.Piece.Acronym}";
+                    }
                 } else {
                     if (move.CapturedPiece != null) {
                         aMove = $"{move.Piece.Acronym}x{move.To.Notation.ToLower()}";
