@@ -1,4 +1,5 @@
 ﻿using Avalonia;
+using CoreChess.Utils;
 using Avalonia.Controls;
 using ChessLib.Engines;
 using System.Collections.Generic;
@@ -291,14 +292,14 @@ namespace CoreChess.Controls
 
             var btn = new Button()
             {
-                Content = new Projektanker.Icons.Avalonia.Icon() { Value = "fas fa-folder-open" },
+                Content = new CoreChess.Controls.Icon() { Value = "fas fa-folder-open" },
                 Padding = new Thickness(12),
                 VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center
             };
             grid.Children.Add(btn);
             btn.Click += async (s, args) =>
             {
-                var folders = await ((Window)this.VisualRoot).StorageProvider.OpenFolderPickerAsync(
+                var folders = await this.GetWindow().StorageProvider.OpenFolderPickerAsync(
                     new FolderPickerOpenOptions()
                     {
                         AllowMultiple = false

@@ -1,4 +1,5 @@
 ﻿using Avalonia;
+using CoreChess.Utils;
 using Avalonia.Animation;
 using Avalonia.Controls;
 using Avalonia.Controls.Shapes;
@@ -356,7 +357,7 @@ namespace CoreChess.Controls
                 size = new Size(800, 800);
 
             using (var renderBitmap = GetBitmap(size.Value)) {
-                renderBitmap.Save(fileName);
+                renderBitmap.Save(fileName, PngBitmapEncoderOptions.Default);
             }
         } // SaveToPng
 
@@ -387,12 +388,12 @@ namespace CoreChess.Controls
         private async Task<Piece.Pieces> OnPlayerPromotion(object sender, Game.PromotionArgs args)
         {
             var dlg = new PromotionDialog(PiecesFolder, args.Player.Color);
-            return await dlg.Show<Piece.Pieces>((Window)VisualRoot);
+            return await dlg.Show<Piece.Pieces>(this.GetWindow());
         } // OnPromotion
 
         private async Task<bool> OnCastlingConfirm(object sender, EventArgs args)
         {
-            return await MessageDialog.ShowConfirmMessage((Window)VisualRoot, Localizer.Localizer.Instance["Confirm"], Localizer.Localizer.Instance["ConfirmCastling"]);
+            return await MessageDialog.ShowConfirmMessage(this.GetWindow(), Localizer.Localizer.Instance["Confirm"], Localizer.Localizer.Instance["ConfirmCastling"]);
         } // OnCastlingConfirm
 
         private bool OnPromoted(object sender, Game.PromotionArgs args)

@@ -150,7 +150,7 @@ namespace CoreChess.Controls
             var ctrl = m_ItemsRepeater.TryGetElement(index);
             if (ctrl == null)
                 ctrl = m_ItemsRepeater.GetOrCreateElement(index);
-            if (VisualRoot is TopLevel top)
+            if (TopLevel.GetTopLevel(this) is TopLevel top)
                 top.UpdateLayout();
             return ctrl;
         } // GetItemControl

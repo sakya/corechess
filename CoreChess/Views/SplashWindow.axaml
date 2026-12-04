@@ -7,7 +7,7 @@
         WindowStartupLocation="CenterScreen"
         TransparencyLevelHint="Transparent"
         Background="Transparent"
-        SystemDecorations="None"
+        WindowDecorations="None"
         ShowInTaskbar="False"
         CanResize="False"
         SizeToContent="WidthAndHeight"

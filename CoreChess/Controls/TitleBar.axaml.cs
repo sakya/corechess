@@ -1,3 +1,4 @@
+using CoreChess.Utils;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
@@ -38,7 +39,7 @@ namespace CoreChess.Controls
         {
             base.OnApplyTemplate(e);
 
-            if (this.VisualRoot is Window pw) {
+            if (this.GetWindow() is Window pw) {
                 SetTitle(pw.Title);
                 var title = pw.GetObservable(Window.TitleProperty);
                 title.Subscribe(new AnonymousObserver<string>(SetTitle));
@@ -54,10 +55,10 @@ namespace CoreChess.Controls
                 {
                     if (s == WindowState.Maximized) {
                         pw.Padding = new Thickness(5);
-                        MaximizeBtn.Content = new Projektanker.Icons.Avalonia.Icon() { Value = "fas fa-window-restore" };
+                        MaximizeBtn.Content = new CoreChess.Controls.Icon() { Value = "fas fa-window-restore" };
                     } else {
                         pw.Padding = new Thickness(0);
-                        MaximizeBtn.Content = new Projektanker.Icons.Avalonia.Icon() { Value = "fas fa-window-maximize" };
+                        MaximizeBtn.Content = new CoreChess.Controls.Icon() { Value = "fas fa-window-maximize" };
                     }
                 }));
 
@@ -69,7 +70,7 @@ namespace CoreChess.Controls
 
                 MaximizeBtn.Click += (s, a) =>
                 {
-                    if (VisualRoot is Window parentWindow) {
+                    if (this.GetWindow() is Window parentWindow) {
                         parentWindow.WindowState = parentWindow.WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
                     }
                 };

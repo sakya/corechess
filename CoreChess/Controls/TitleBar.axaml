@@ -2,7 +2,7 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
-             xmlns:i="clr-namespace:Projektanker.Icons.Avalonia;assembly=Projektanker.Icons.Avalonia"
+             xmlns:i="clr-namespace:CoreChess.Controls"
              mc:Ignorable="d" d:DesignWidth="800" d:DesignHeight="450"
              x:Class="CoreChess.Controls.TitleBar">
 
@@ -17,15 +17,16 @@
 
   <StackPanel>
     <Grid>
+      <!-- Drag area: lets the platform handle window move and double click to maximize -->
       <DockPanel Background="{DynamicResource TitleBarBackground}"
-                 IsHitTestVisible="False"></DockPanel>
+                 WindowDecorationProperties.ElementRole="TitleBar"></DockPanel>
 
       <DockPanel>
         <StackPanel Orientation="Horizontal"
                     DockPanel.Dock="Left"
                     Height="30">
 
-          <Button Name="BackBtn" Height="30" Width="30" Margin="0" Padding="5" IsVisible="False">
+          <Button Name="BackBtn" WindowDecorationProperties.ElementRole="User" Height="30" Width="30" Margin="0" Padding="5" IsVisible="False">
             <Button.Styles>
               <Style Selector="Button /template/ ContentPresenter">
                 <Setter Property="CornerRadius" Value="0" />
@@ -52,15 +53,15 @@
 
         <StackPanel HorizontalAlignment="Right"
                     Orientation="Horizontal">
-          <Button Name="MinimizeBtn" Height="30" Width="46" Padding="0">
+          <Button Name="MinimizeBtn" WindowDecorationProperties.ElementRole="User" Height="30" Width="46" Padding="0">
             <i:Icon Value="fas fa-window-minimize" />
           </Button>
 
-          <Button Name="MaximizeBtn" Height="30" Width="46" Padding="0">
+          <Button Name="MaximizeBtn" WindowDecorationProperties.ElementRole="User" Height="30" Width="46" Padding="0">
             <i:Icon Value="fas fa-window-maximize" />
           </Button>
 
-          <Button Name="CloseBtn" Height="30" Width="46" Padding="0">
+          <Button Name="CloseBtn" WindowDecorationProperties.ElementRole="User" Height="30" Width="46" Padding="0">
             <Button.Styles>
               <Style Selector="Button:pointerover /template/ ContentPresenter#PART_ContentPresenter">
                 <Setter Property="Background" Value="DarkRed"/>

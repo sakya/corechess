@@ -13,12 +13,12 @@ namespace CoreChess.Controls
             InitializeComponent();
 
             if (string.IsNullOrEmpty(Group)) {
-                this.Icon = new Projektanker.Icons.Avalonia.Icon()
+                this.Icon = new CoreChess.Controls.Icon()
                 {
                     Value = "far fa-square"
                 };
             } else {
-                this.Icon = new Projektanker.Icons.Avalonia.Icon();
+                this.Icon = new CoreChess.Controls.Icon();
             }
         } // CheckableMenuItem
 
@@ -96,8 +96,8 @@ namespace CoreChess.Controls
             else
                 icon = HasGroup ? "far fa-circle" : "far fa-square";
 
-            if (this.Icon == null || (this.Icon as Projektanker.Icons.Avalonia.Icon).Value != icon) {
-                this.Icon = new Projektanker.Icons.Avalonia.Icon()
+            if (this.Icon == null || (this.Icon as CoreChess.Controls.Icon).Value != icon) {
+                this.Icon = new CoreChess.Controls.Icon()
                 {
                     Value = icon
                 };
