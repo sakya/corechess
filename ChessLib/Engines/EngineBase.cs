@@ -1,6 +1,7 @@
 ﻿using Newtonsoft.Json;
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -67,8 +68,8 @@ namespace ChessLib.Engines
             public int? Depth { get; set; }
             public int? SelDepth { get; set; }
             public int? Time { get; set; }
-            public int? Nodes { get; set; }
-            public int? NodesPerSecond { get; set; }
+            public long? Nodes { get; set; }
+            public long? NodesPerSecond { get; set; }
             public int? MultiPv { get; set; }
             public string CurrMove { get; set; }
             public List<string> Pv { get; set; }
@@ -161,20 +162,39 @@ namespace ChessLib.Engines
         public string GetExePath(string fileName)
         {
             if (!File.Exists(fileName) && !Path.IsPathRooted(fileName)) {
-                if (!string.IsNullOrEmpty(WorkingDir)) {
-                    var temFileName = Path.Combine(WorkingDir, Command);
-                    if (File.Exists(temFileName))
-                        return temFileName;
-                } else {
-                    var folder = Path.GetDirectoryName(System.Reflection.Assembly.GetExecutingAssembly().Location);
-                    var temFileName = Path.Combine(folder, fileName);
-                    if (File.Exists(temFileName))
-                        return temFileName;
-                }
+                // AppContext.BaseDirectory works also for single-file and native AOT builds
+                var folder = string.IsNullOrEmpty(WorkingDir) ? AppContext.BaseDirectory : WorkingDir;
+                var temFileName = Path.Combine(folder, fileName);
+                if (File.Exists(temFileName))
+                    return temFileName;
             }
 
             return fileName;
         } // GetExePath
+
+        #region protected operations
+        protected static int? ParseInt(string value)
+        {
+            return int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var res) ? res : (int?)null;
+        } // ParseInt
+
+        protected static long? ParseLong(string value)
+        {
+            return long.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var res) ? res : (long?)null;
+        } // ParseLong
+
+        /// <summary>
+        /// Gets the side to move from a FEN string
+        /// </summary>
+        /// <returns>The color or null if the FEN string is not valid</returns>
+        protected static Game.Colors? GetSideToMove(string fen)
+        {
+            var parts = fen?.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+            if (parts == null || parts.Length < 2)
+                return null;
+            return parts[1] == "w" ? Game.Colors.White : Game.Colors.Black;
+        } // GetSideToMove
+        #endregion
 
         /// <summary>
         /// Returns a copy of the engine

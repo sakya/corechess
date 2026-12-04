@@ -564,6 +564,13 @@ namespace ChessLib
 
             Status = Statuses.Stopped;
 
+            // Cancel the running search before stopping the engines
+            try {
+                m_EngineMoveCts?.Cancel();
+            } catch (ObjectDisposedException) {
+                // The search just ended
+            }
+
             await StopPondering();
             foreach (var p in Settings.Players) {
                 if (p is EnginePlayer) {
@@ -679,14 +686,18 @@ namespace ChessLib
             if (res == null) {
                 if (engineMove == null) {
                     m_EngineMoveCts = new CancellationTokenSource();
-                    await enginePlayer.Engine.SetPosition(InitialFenPosition, moves);
-                    engineMove = await enginePlayer.Engine.GetBestMove(WhiteTimeLeftMilliSecs ?? 0, WhiteIncrementMilliSecs, BlackTimeLeftMilliSecs ?? 0,
-                        BlackIncrementMilliSecs, Settings.EngineDepth,
-                        Settings.MaxEngineThinkingTime > TimeSpan.Zero ? Settings.MaxEngineThinkingTime : null,
-                        m_EngineMoveCts.Token, null,
-                        (output) => outputCallback?.Invoke(enginePlayer.Engine, output));
-                    m_EngineMoveCts.Dispose();
-                    m_EngineMoveCts = null;
+                    try {
+                        await enginePlayer.Engine.SetPosition(InitialFenPosition, moves);
+                        engineMove = await enginePlayer.Engine.GetBestMove(WhiteTimeLeftMilliSecs ?? 0, WhiteIncrementMilliSecs, BlackTimeLeftMilliSecs ?? 0,
+                            BlackIncrementMilliSecs, Settings.EngineDepth,
+                            Settings.MaxEngineThinkingTime > TimeSpan.Zero ? Settings.MaxEngineThinkingTime : null,
+                            m_EngineMoveCts.Token, null,
+                            (output) => outputCallback?.Invoke(enginePlayer.Engine, output));
+                    } finally {
+                        // Undo waits for m_EngineMoveCts to be null, also when the engine fails
+                        m_EngineMoveCts.Dispose();
+                        m_EngineMoveCts = null;
+                    }
                     if (engineMove == null)
                         return null;
 
@@ -1522,28 +1533,33 @@ namespace ChessLib
             };
 
             if (engine.SupportAnalyze()) {
-                await engine.Start();
-                await engine.ApplyOptions(true);
-                await engine.EnterAnalyzeMode();
+                try {
+                    await engine.Start();
+                    await engine.ApplyOptions(true);
+                    await engine.EnterAnalyzeMode();
 
-                var idx = 0;
-                var moves = new List<MoveNotation>(Moves);
-                if (Result == Results.Checkmate || Result == Results.Stalemate)
-                    moves.RemoveAt(moves.Count - 1);
+                    var idx = 0;
+                    var moves = new List<MoveNotation>(Moves);
+                    if (Result == Results.Checkmate || Result == Results.Stalemate)
+                        moves.RemoveAt(moves.Count - 1);
 
-                foreach (var move in moves) {
-                    if (token.IsCancellationRequested)
-                        break;
+                    foreach (var move in moves) {
+                        var a = await engine.Analyze(move.Fen, depth, null, token);
+                        // A cancelled analysis returns a partial result
+                        if (token.IsCancellationRequested)
+                            break;
 
-                    var a = await engine.Analyze(move.Fen, depth, null, token);
-                    if (a != null) {
-                        res.Add(a);
-                        progress?.Invoke(++idx, moves.Count);
+                        if (a != null) {
+                            res.Add(a);
+                            progress?.Invoke(++idx, moves.Count);
+                        }
                     }
-                }
 
-                await engine.ExitAnalyzeMode();
-                await engine.Stop();
+                    await engine.ExitAnalyzeMode();
+                } finally {
+                    // Never leave the engine process running
+                    await engine.Stop();
+                }
             }
 
             if (!token.IsCancellationRequested)

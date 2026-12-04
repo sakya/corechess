@@ -1,9 +1,6 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
-using System.IO;
 using System.Linq;
-using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
@@ -15,15 +12,22 @@ namespace ChessLib.Engines
     /// https://www.gnu.org/software/xboard/engine-intf.html
     /// http://hgm.nubati.net/CECP.html
     /// </summary>
-    public class Cecp : EngineBase
+    public class Cecp : ProcessEngine
     {
         public const string PonderOptionName = "Ponder";
 
-        private StringBuilder m_ProcessOutput = new StringBuilder();
-        private Semaphore m_ProcessOutputSema = null;
-        private Semaphore m_ProcessInputSema = null;
-        private Process m_Process = null;
-        private Random m_Rnd = new Random();
+        /// <summary>
+        /// Time to wait for features when the engine does not send done=0 (from the protocol specification)
+        /// </summary>
+        private static readonly TimeSpan FeaturesTimeout = TimeSpan.FromSeconds(2);
+        /// <summary>
+        /// Time to wait for features after done=0
+        /// </summary>
+        private static readonly TimeSpan FeaturesExtendedTimeout = TimeSpan.FromSeconds(60);
+        private static readonly Regex FeatureRegex = new Regex("([^ =]+)=(\"[^\"]*\"|[^ ]+)");
+        private static readonly Regex GameResultRegex = new Regex("^(1-0|0-1|1/2-1/2)( |$)");
+
+        private readonly Random m_Rnd = new Random();
 
         public Cecp(string name, string command)
             : base(name, command)
@@ -34,9 +38,11 @@ namespace ChessLib.Engines
         public int ProtocolVersion { get; set; }
         public List<Option> Features { get; set; }
 
+        protected override string ProtocolName => "CECP";
+
         public Option GetFeature(string name)
         {
-            return Features?.Where(f => f.Name == name).FirstOrDefault();
+            return Features?.FirstOrDefault(f => f.Name == name);
         } // GetFeature
 
         public override int GetDefaultAnalyzeDepth()
@@ -47,43 +53,40 @@ namespace ChessLib.Engines
         public override async Task<bool> EnterAnalyzeMode()
         {
             await WriteCommand("analyze");
-            await WaitPong();
-            return true;
+            return await WaitPong();
         } // EnterAnalyzeMode
 
         public override async Task<bool> ExitAnalyzeMode()
         {
             await WriteCommand("exit");
-            await WaitPong();
-            return true;
+            return await WaitPong();
         } // ExitAnalyzeMode
 
         public override async Task<AnalyzeResult> Analyze(string fen, int? depth, TimeSpan? maxTimeSpan, CancellationToken token)
         {
-            string[] parts = fen.Split(new char[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+            var color = GetSideToMove(fen);
+            if (!color.HasValue || !SupportSetBoard())
+                return null;
 
-            var res = new AnalyzeResult(parts[1] == "w" ? Game.Colors.White : Game.Colors.Black, new Info.ScoreValue());
-            await SetBoard(fen);
-            var started = DateTime.UtcNow;
-            bool done = false;
-            while (!done) {
-                if (token.IsCancellationRequested || maxTimeSpan.HasValue && (DateTime.UtcNow - started).TotalMilliseconds >= maxTimeSpan.Value.TotalMilliseconds)
-                    break;
+            var res = new AnalyzeResult(color.Value, new Info.ScoreValue());
 
-                string output = await ReadOutput();
-                output = output.Replace("\r", string.Empty);
-                string[] lines = output.Split(new char[] { '\n' }, StringSplitOptions.RemoveEmptyEntries);
-                foreach (var line in lines) {
+            // The engine is already analyzing: the new position restarts the analysis.
+            // Discard the output of the previous position.
+            ClearOutput();
+            await WriteCommand($"setboard {fen}");
+            await WaitPong();
+
+            await WaitSearchResult(
+                line =>
+                {
                     var info = ParseThinkingInfo(line);
-                    if (info != null) {
-                        res.Score = info.Score;
+                    if (info == null)
+                        return false;
 
-                        if (depth.HasValue && info.Depth >= depth || res.Score.CentiPawns > 9000 || res.Score.CentiPawns < -9000)
-                            done = true;
-                    }
-                }
-                await Task.Delay(100);
-            }
+                    res.Score = info.Score;
+                    return depth.HasValue && info.Depth >= depth || Math.Abs(info.Score.CentiPawns) > 9000;
+                },
+                null, null, null, false, maxTimeSpan, token, null);
 
             return res;
         } // Analyze
@@ -91,55 +94,37 @@ namespace ChessLib.Engines
         public override async Task<bool> ApplyOptions(bool onlyModified)
         {
             foreach (var opt in Options) {
-                if (opt.Name == PonderOptionName) {
-                    if (opt.Value == "true")
-                        await WriteCommand("hard");
-                    else
-                        await WriteCommand("easy");
-                } else if (!opt.Internal)
+                if (opt.Name == PonderOptionName)
+                    await WriteCommand(opt.Value == "true" ? "hard" : "easy");
+                else if (!opt.Internal)
                     await SetOption(opt.Name, opt.Value);
             }
-            await WaitPong();
-            return true;
-        }
+            return await WaitPong();
+        } // ApplyOptions
 
         public override async Task<BestMove> GetBestMove(int whiteTimeLeft, int whiteIncrement, int blackTimeLeft,
             int blackIncrement, int? depth, TimeSpan? maxTimeSpan,
             CancellationToken token,
             List<string> searchMoves = null, Action<string> outputCallback = null)
         {
-            if (PlayAs == Game.Colors.White) {
-                await WriteCommand($"time {whiteTimeLeft / 10}");
-                await WriteCommand($"otim {blackTimeLeft / 10}");
-            } else {
-                await WriteCommand($"time {blackTimeLeft / 10}");
-                await WriteCommand($"otim {whiteTimeLeft / 10}");
-            }
+            // Without a clock the engine uses its own time settings
+            var timeLeft = PlayAs == Game.Colors.White ? whiteTimeLeft : blackTimeLeft;
+            var otherTimeLeft = PlayAs == Game.Colors.White ? blackTimeLeft : whiteTimeLeft;
+            if (timeLeft > 0)
+                await WriteCommand($"time {timeLeft / 10}");
+            if (otherTimeLeft > 0)
+                await WriteCommand($"otim {otherTimeLeft / 10}");
 
-            await WriteCommand($"go");
-            var started = DateTime.UtcNow;
+            // Discard the output of previous searches
+            ClearOutput();
+            await WriteCommand("go");
 
-            while (true) {
-                if (token.IsCancellationRequested || maxTimeSpan.HasValue && (DateTime.UtcNow - started).TotalMilliseconds >= maxTimeSpan.Value.TotalMilliseconds)
-                    await WriteCommand("force");
-
-                string output = await ReadOutput();
-                output = output.Replace("\r", string.Empty);
-                string[] lines = output.Split(new char[] { '\n' }, StringSplitOptions.RemoveEmptyEntries);
-                for (int i = 0; i < lines.Length; i++) {
-                    var line = lines[i];
-                    if (line.StartsWith("move ")) {
-                        if (token.IsCancellationRequested)
-                            return null;
-                        if (i < lines.Length - 1 && lines[i + 1].StartsWith("Hint:"))
-                            return new BestMove(line.Substring(5), lines[i + 1].Substring(5));
-                        else
-                            return new BestMove(line.Substring(5), string.Empty);
-                    }
-                    outputCallback?.Invoke(line);
-                }
-                await Task.Delay(100);
-            }
+            // On timeout "?" asks to move now, on cancel "force" stops the search without moving
+            var line = await WaitSearchResult(l => l.StartsWith("move "), IsSearchFailure,
+                "?", "force", false, maxTimeSpan, token, outputCallback);
+            if (line == null)
+                return null;
+            return new BestMove(line.Substring(5).Trim(), string.Empty);
         } // GetBestMove
 
         public override Option GetChess960Option()
@@ -149,59 +134,48 @@ namespace ChessLib.Engines
 
         public override Info ParseThinkingInfo(string output)
         {
-            Info res = null;
-            int depth = 0;
-            int score = 0;
-            int nodes = 0;
-            int time = 0;
+            // ply score time nodes pv
+            var parts = output.Replace("\t", " ").Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length < 4)
+                return null;
 
-            string[] parts = output.Replace("\t", string.Empty).Split(new char[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
-            if (parts.Length >= 4) {
-                if (int.TryParse(parts[0], out depth)) {
-                    int.TryParse(parts[1], out score);
-                    int.TryParse(parts[2], out time);
-                    int.TryParse(parts[3], out nodes);
+            var depth = ParseInt(parts[0]);
+            if (!depth.HasValue)
+                return null;
 
-                    res = new Info()
-                    {
-                        Depth = depth,
-                        Score = new Info.ScoreValue() { CentiPawns = score },
-                        Time = time,
-                        Nodes = nodes,
-                        Pv = new List<string>()
-                    };
-
-                    for (int i = 4; i < parts.Length; i++)
-                        res.Pv.Add(parts[i]);
-                }
-            }
-            return res;
+            return new Info()
+            {
+                Depth = depth,
+                Score = new Info.ScoreValue() { CentiPawns = ParseInt(parts[1]) ?? 0 },
+                Time = ParseInt(parts[2]),
+                Nodes = ParseLong(parts[3]),
+                Pv = parts.Skip(4).ToList()
+            };
         } // ParseThinkingInfo
 
         public override async Task<bool> NewGame(int maxMinutes, int incrementSeconds)
         {
             await WriteCommand("new");
             if (maxMinutes > 0)
-                await WriteCommand($"level {0} {maxMinutes} {incrementSeconds}");
-            await WriteCommand("post");
-            return true;
+                await WriteCommand($"level 0 {maxMinutes} {incrementSeconds}");
+            return await WriteCommand("post");
         }
 
         public override Task<BestMove> Ponder(int whiteTimeLeft, int whiteIncrement, int blackTimeLeft, int blackIncrement, int? depth,
             CancellationToken token, Action<string> outputCallback = null)
         {
-            throw new NotImplementedException();
+            // CECP engines ponder by themselves in "hard" mode
+            throw new NotSupportedException();
         }
 
         public override Task<bool> Ponderhit()
         {
-            throw new NotImplementedException();
+            throw new NotSupportedException();
         }
 
         public override async Task<bool> SetOption(string name, string value)
         {
-            await WriteCommand($"{name.ToLower()} {value}");
-            return true;
+            return await WriteCommand($"{name.ToLower()} {value}");
         }
 
         public override Task<bool> SetPosition(string fen, List<string> moves)
@@ -211,102 +185,41 @@ namespace ChessLib.Engines
 
         public async Task<bool> SetBoard(string fen)
         {
-            if (ProtocolVersion == 2 && GetFeature("setboard")?.Value != "1")
+            if (!SupportSetBoard())
                 return false;
 
             await WriteCommand("force");
-            await WriteCommand($"setboard {fen}");
-            return true;
+            return await WriteCommand($"setboard {fen}");
         } // SetBoard
 
         public override async Task<bool> ForceMove(string move)
         {
             await WriteCommand("force");
-            await WriteCommand($"{move}");
-
-            return true;
+            return await WriteCommand(move);
         } // ForceMove
 
         public override async Task<bool> Start()
         {
-            await Stop();
-
-            m_ProcessOutputSema = new Semaphore(1, 1);
-            m_ProcessInputSema = new Semaphore(1, 1);
-
-            ProcessStartInfo si = new ProcessStartInfo();
-            si.FileName = si.FileName = GetExePath(Command);
-            si.Arguments = Arguments;
-            si.WorkingDirectory = string.IsNullOrEmpty(WorkingDir) ? Path.GetDirectoryName(si.FileName) : WorkingDir;
-            si.WindowStyle = ProcessWindowStyle.Hidden;
-            si.UseShellExecute = false;
-            si.CreateNoWindow = true;
-            si.RedirectStandardInput = true;
-            si.RedirectStandardOutput = true;
-            si.RedirectStandardError = true;
-
-            m_Process = new Process();
-            m_Process.OutputDataReceived += ProcessOutputDataReceived;
-            m_Process.ErrorDataReceived += ProcessErrorDataReceived;
-            m_Process.Exited += ProcessExited;
-            m_Process.StartInfo = si;
-
-            try {
-                m_Process.Start();
-                m_Process.BeginOutputReadLine();
-                m_Process.BeginErrorReadLine();
-            } catch (Exception ex) {
-                m_Process.Dispose();
-                m_Process = null;
-                throw ex;
-            }
+            await StartProcess();
 
             await WriteCommand("xboard");
             await WriteCommand("protover 2");
-            ParseFeatures(await ReadOutput("done=1", TimeSpan.FromSeconds(1)));
+            Features.Clear();
+            await ReadFeatures();
             ProtocolVersion = Features.Count > 0 ? 2 : 1;
-
-            if (m_Process.HasExited)
-                throw new Exception("Failed to start engine");
-            return true;
-        }
-
-        public override async Task<bool> Stop()
-        {
-            if (m_Process != null) {
-                await WriteCommand("quit");
-
-                if (!m_Process.WaitForExit(1000))
-                    m_Process.Kill();
-                m_Process.Dispose();
-                m_Process = null;
-            }
-
-            if (m_ProcessOutputSema != null) {
-                m_ProcessOutputSema.WaitOne();
-                m_ProcessOutputSema.Dispose();
-                m_ProcessOutputSema = null;
-            }
-            if (m_ProcessInputSema != null) {
-                m_ProcessInputSema.WaitOne();
-                m_ProcessInputSema.Dispose();
-                m_ProcessInputSema = null;
-            }
+            ParseOptions();
 
             return true;
         }
 
         public override async Task<bool> StopCommand()
         {
-            await WriteCommand("force");
-            return true;
+            return await WriteCommand("force");
         } // StopCommand
 
         public override bool SupportAnalyze()
         {
-            if (ProtocolVersion == 2 && GetFeature("analyze")?.Value != "1")
-                return false;
-            return true;
+            return ProtocolVersion != 2 || GetFeature("analyze")?.Value == "1";
         }
 
         public override bool SupportChess960()
@@ -327,9 +240,8 @@ namespace ChessLib.Engines
         public override void SetPondering(bool enabled)
         {
             var opt = GetOption(PonderOptionName);
-            if (opt != null) {
+            if (opt != null)
                 opt.Value = enabled ? "true" : "false";
-            }
         } // SetPondering
 
         public override bool IsOwnBookEnabled()
@@ -369,133 +281,95 @@ namespace ChessLib.Engines
         public async Task<bool> Undo()
         {
             await WriteCommand("undo");
-            await WaitPong();
-            return true;
+            return await WaitPong();
         }
 
         public async Task<bool> Remove()
         {
             await WriteCommand("remove");
-            await WaitPong();
-            return true;
+            return await WaitPong();
         }
 
-        #region process events
-        private void ProcessExited(object sender, EventArgs e)
+        #region protected operations
+        protected override bool FilterOutput(string line)
         {
-            Debug.WriteLine($"CECP engine exited with code: {m_Process.ExitCode}");
-        } // ProcessExited
-
-        private void ProcessErrorDataReceived(object sender, DataReceivedEventArgs e)
-        {
-            Debug.WriteLine($"CECP engine error: {e.Data}");
-        } // ProcessErrorDataReceived
-
-        private void ProcessOutputDataReceived(object sender, DataReceivedEventArgs e)
-        {
-            m_ProcessOutputSema.WaitOne();
-            Debug.WriteLine($"CECP engine output: {e.Data}");
-            if (e.Data != null && !e.Data.StartsWith("tell") && !e.Data.StartsWith("ask") && !e.Data.StartsWith("#"))
-                m_ProcessOutput.AppendLine(e.Data);
-            m_ProcessOutputSema.Release();
-        } // ProcessOutputDataReceived
-        #endregion
-
-        #region private operations
-        protected async Task<bool> WriteCommand(string command)
-        {
-            m_ProcessInputSema.WaitOne();
-            Debug.WriteLine($"CECP command: {command}");
-            if (!command.EndsWith("\n"))
-                command = $"{command}\n";
-
-            await m_Process.StandardInput.WriteAsync(command);
-            await m_Process.StandardInput.FlushAsync();
-            m_ProcessInputSema.Release();
-            return true;
-        } // WriteCommand
-
-        protected async Task<string> ReadOutput(string commandEnd = null, TimeSpan? timeout = null)
-        {
-            string res = string.Empty;
-            DateTime started = DateTime.UtcNow;
-            while (m_Process != null && !m_Process.HasExited) {
-                m_ProcessOutputSema.WaitOne();
-                res = m_ProcessOutput.ToString();
-                if (commandEnd == null && res.Length > 0 || commandEnd != null && res.TrimEnd().EndsWith(commandEnd)) {
-                    m_ProcessOutput.Clear();
-                    m_ProcessOutputSema.Release();
-                    break;
-                }
-                m_ProcessOutputSema.Release();
-                await Task.Delay(100);
-                if (timeout.HasValue && (DateTime.UtcNow - started) > timeout)
-                    break;
-            }
-            return res;
-        } // ReadOutput
-
-        private void ParseFeatures(string output)
-        {
-            if (string.IsNullOrEmpty(output))
-                return;
-
-            output = output.Replace("\r", string.Empty);
-
-            Regex r = new Regex("([^ ]+)=(\".*? \"|[^ ]+)");
-            foreach (var line in output.Split(new char[] { '\n' }, StringSplitOptions.RemoveEmptyEntries)) {
-                if (line.StartsWith("feature ")) {
-                    var m = r.Match(line);
-                    while (m.Success) {
-                        string name = m.Groups[1].Value;
-                        string value = m.Groups[2].Value;
-                        if (value.StartsWith("\"") && value.EndsWith("\"")) {
-                            value = value.Remove(0, 1);
-                            value = value.Remove(value.Length - 1, 1);
-                        }
-
-                        if (name == "myname") {
-                            if (string.IsNullOrEmpty(Name))
-                                Name = value;
-                        } else if (name == "done") {
-                            if (value == "1") {
-                                ParseOptions();
-                                return;
-                            }
-                        } else {
-                            Features.Add(new Option() { Name = name, Value = value });
-                        }
-                        m = m.NextMatch();
-                    }
-                }
-            }
-
-            ParseOptions();
-        } // ParseFeatures
+            // Messages for the user or the GUI chat, not protocol output
+            return !line.StartsWith("tell") && !line.StartsWith("ask") && !line.StartsWith("#");
+        } // FilterOutput
 
         protected virtual void ParseOptions()
         {
             if (Options.Count == 0) {
                 Options.Add(new Option() { Name = PonderOptionName, Type = "check", Default = "true", Value = "true" });
 
-                var tempFeature = Features.FirstOrDefault(f => f.Name == "memory");
-                if (tempFeature?.Value == "1")
+                if (GetFeature("memory")?.Value == "1")
                     Options.Add(new Option() { Name = "Memory", Type = "spin", Min = "0", Max = "1024", Default = "1", Value = "1" });
 
-                tempFeature = Features.FirstOrDefault(f => f.Name == "smp");
-                if (tempFeature?.Value == "1")
+                if (GetFeature("smp")?.Value == "1")
                     Options.Add(new Option() { Name = "Cores", Type = "spin", Min = "1", Max = "16", Default = "1", Value = "1" });
             }
         } // ParseOptions
 
+        /// <summary>
+        /// Waits until the engine has processed all the previous commands
+        /// </summary>
         protected virtual async Task<bool> WaitPong()
         {
-            int number = m_Rnd.Next(0, 99999);
-            await WriteCommand($"ping {number}");
-            await ReadOutput($"pong {number}");
+            // Without ping support there is no way to synchronize
+            if (GetFeature("ping")?.Value != "1")
+                return true;
 
-            return true;
+            var number = m_Rnd.Next(0, 99999);
+            await WriteCommand($"ping {number}");
+            return await WaitForLine(l => l.Trim() == $"pong {number}", ReplyTimeout) != null;
         } // WaitPong
+        #endregion
+
+        #region private operations
+        private bool SupportSetBoard()
+        {
+            return ProtocolVersion != 2 || GetFeature("setboard")?.Value == "1";
+        } // SupportSetBoard
+
+        private static bool IsSearchFailure(string line)
+        {
+            return line.StartsWith("resign") || line.StartsWith("Illegal move") || GameResultRegex.IsMatch(line);
+        } // IsSearchFailure
+
+        /// <summary>
+        /// Reads the features sent after "protover 2"
+        /// </summary>
+        private async Task ReadFeatures()
+        {
+            var timeout = FeaturesTimeout;
+            var started = DateTime.UtcNow;
+            while (true) {
+                var remaining = timeout - (DateTime.UtcNow - started);
+                if (remaining <= TimeSpan.Zero)
+                    return;
+
+                var line = await ReadLine(remaining, CancellationToken.None);
+                if (line == null || !line.StartsWith("feature "))
+                    continue;
+
+                for (var m = FeatureRegex.Match(line); m.Success; m = m.NextMatch()) {
+                    var name = m.Groups[1].Value;
+                    var value = m.Groups[2].Value.Trim('"');
+
+                    if (name == "myname") {
+                        if (string.IsNullOrEmpty(Name))
+                            Name = value;
+                    } else if (name == "done") {
+                        if (value == "1")
+                            return;
+                        // done=0: the engine needs more time to send its features
+                        timeout = FeaturesExtendedTimeout;
+                    } else {
+                        Features.Add(new Option() { Name = name, Value = value });
+                    }
+                }
+            }
+        } // ReadFeatures
         #endregion
     }
 }

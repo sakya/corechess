@@ -16,8 +16,8 @@ namespace ChessLib.Engines
         {
             #region constants
             /*************************************************
-			* Chessmaster 9000, X, XI Personality file offsets
-			**************************************************/
+            * Chessmaster 9000, X, XI Personality file offsets
+            **************************************************/
             private const int CM_PROPERTY_SIZE = 0x04; //Unless otherwise noted, all properties are ints (4 bytes
 
             private const int CM_HEADER_OFFSET = 0;
@@ -193,7 +193,7 @@ namespace ChessLib.Engines
                 this.FilePath = personalityFile;
                 this.Name = Path.GetFileNameWithoutExtension(personalityFile);
                 byte[] bytes = File.ReadAllBytes(personalityFile);
-                Array.Copy(bytes, 0, this.Header, 0, CM_HEADER_SIZE);
+                Array.Copy(bytes, 0, this.Header, 0, Math.Min(bytes.Length, CM_HEADER_SIZE));
 
                 int v = GetIntFromByteArray(bytes, CM_WINBOARD_OR_CM_OFFSET);
                 this.IsWinboard = v;
@@ -347,23 +347,22 @@ namespace ChessLib.Engines
                 return res;
             } // GetFromFolder
 
-            private int GetIntFromByteArray(byte[] bytes, int offset)
+            private static int GetIntFromByteArray(byte[] bytes, int offset)
             {
+                // Truncated file: missing values are zero
+                if (offset + 3 >= bytes.Length)
+                    return 0;
                 return bytes[offset + 3] << 24 | bytes[offset + 2] << 16 | bytes[offset + 1] << 8 | bytes[offset];
             } // GetIntFromByteArray
 
-            private string GetStringFromByteArray(byte[] bytes, int offset)
+            private static string GetStringFromByteArray(byte[] bytes, int offset)
             {
-                int inc = offset;
-                byte b = bytes[inc++];
-
+                // Null terminated string, truncated file ends the string
                 StringBuilder sb = new StringBuilder();
-                while (b != 0) {
-                    sb.Append((char)b);
-                    b = bytes[inc++];
-                }
+                for (int i = offset; i < bytes.Length && bytes[i] != 0; i++)
+                    sb.Append((char)bytes[i]);
                 return sb.ToString();
-            }
+            } // GetStringFromByteArray
         } // Personality
         #endregion
 
@@ -420,10 +419,9 @@ namespace ChessLib.Engines
         protected override async Task<bool> WaitPong()
         {
             // TheKing does not support ping
-            await WriteCommand($"ping 1");
-            await ReadOutput("Error (unknown command): ping");
-
-            return true;
+            // the error message is used to know when previous commands have been processed
+            await WriteCommand("ping 1");
+            return await WaitForLine(l => l.StartsWith("Error (unknown command): ping"), ReplyTimeout) != null;
         } // WaitPong
 
         public override int? GetElo()
