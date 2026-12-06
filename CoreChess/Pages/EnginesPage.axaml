@@ -6,6 +6,7 @@
         xmlns:i18n="clr-namespace:CoreChess.Localizer"
         xmlns:controls="clr-namespace:CoreChess.Controls"
         mc:Ignorable="d" d:DesignWidth="800" d:DesignHeight="450"
+        xmlns:engines="clr-namespace:ChessLib.Engines;assembly=ChessLib"
         x:Class="CoreChess.Pages.EnginesPage">
 
   <Grid Margin="15,15,15,5" DockPanel.Dock="Top">
@@ -24,7 +25,7 @@
 
     <controls:ItemsList Grid.Row="1" Name="m_List" Selectable="False">
       <controls:ItemsList.ItemTemplate>
-        <DataTemplate>
+        <DataTemplate x:DataType="engines:EngineBase">
           <Border Padding="15">
             <Grid>
               <Grid.RowDefinitions>

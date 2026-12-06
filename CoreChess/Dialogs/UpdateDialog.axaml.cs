@@ -1,6 +1,5 @@
 using System;
 using Avalonia.Interactivity;
-using Octokit;
 using System.Net.Http;
 using System.IO;
 using System.Linq;
@@ -9,6 +8,7 @@ using System.Threading.Tasks;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using CoreChess.Abstracts;
+using CoreChess.Utils;
 
 namespace CoreChess.Dialogs
 {

@@ -1,5 +1,7 @@
 ﻿using ChessLib;
-using Newtonsoft.Json;
+using ChessLib.Serialization;
+using CoreChess.Utils;
+using System.Text.Json.Serialization;
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -197,9 +199,7 @@ namespace CoreChess
 
         public static Settings Load(string path)
         {
-            using var sr = new StreamReader(path);
-            var settings = new JsonSerializerSettings() { TypeNameHandling = TypeNameHandling.Objects };
-            var res =  JsonConvert.DeserializeObject<Settings>(sr.ReadToEnd(), settings);
+            var res = Json.Deserialize(File.ReadAllText(path), CoreChessJsonContext.Default.Settings);
             if (res != null)
                 res.CheckRecentlyLoadedFiles();
             return res;
@@ -207,11 +207,8 @@ namespace CoreChess
 
         public void Save(string path)
         {
-            using var sw = new StreamWriter(path);
             Version = App.Version;
-
-            var settings = new JsonSerializerSettings() { TypeNameHandling = TypeNameHandling.Objects };
-            sw.Write(JsonConvert.SerializeObject(this, Formatting.Indented, settings));
+            File.WriteAllText(path, Json.Serialize(this, CoreChessJsonContext.Default.Settings));
         } // Save
 
         private void CheckRecentlyLoadedFiles()

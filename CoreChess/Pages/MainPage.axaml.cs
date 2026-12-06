@@ -27,7 +27,7 @@ namespace CoreChess.Pages
     public partial class MainPage : BasePage
     {
         #region classes
-        private class Context : INotifyPropertyChanged
+        public class Context : INotifyPropertyChanged
         {
             #region commands
             private class MoveNotationCommand : ICommand
@@ -1550,7 +1550,7 @@ namespace CoreChess.Pages
             m_Chessboard.AttackColorMode = App.Settings.AttackColorMode;
 
             m_Chessboard.PiecesFolder = App.GetPiecesPath(App.Settings.PiecesSet);
-            m_Chessboard.BorderColor = (Color)this.FindResource("SectionBackgroundColor");
+            m_Chessboard.BorderColor = App.GetStyleColor("SectionBackgroundColor") ?? Colors.Transparent;
             m_Chessboard.SquareWhiteColor = Utils.ColorConverter.ParseHexColor(App.Settings.WhiteColor);
             m_Chessboard.SquareWhiteSelectedColor = Utils.ColorConverter.ParseHexColor(App.Settings.WhiteSelectedColor);
             m_Chessboard.SquareBlackColor = Utils.ColorConverter.ParseHexColor(App.Settings.BlackColor);

@@ -1,4 +1,5 @@
-﻿using Newtonsoft.Json;
+﻿using ChessLib.Serialization;
+using System.Text.Json.Serialization;
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -9,6 +10,10 @@ using System.Threading.Tasks;
 
 namespace ChessLib.Engines
 {
+    [JsonPolymorphic]
+    [JsonDerivedType(typeof(Uci), JsonTypeNames.Uci)]
+    [JsonDerivedType(typeof(Cecp), JsonTypeNames.Cecp)]
+    [JsonDerivedType(typeof(TheKing), JsonTypeNames.TheKing)]
     public abstract class EngineBase : IdObject
     {
         #region classes
@@ -46,9 +51,9 @@ namespace ChessLib.Engines
 
         public class AnalyzeResult
         {
-            public AnalyzeResult(Game.Colors colors, Info.ScoreValue score)
+            public AnalyzeResult(Game.Colors color, Info.ScoreValue score)
             {
-                Color = colors;
+                Color = color;
                 Score = score;
             }
 
@@ -202,8 +207,7 @@ namespace ChessLib.Engines
         /// <returns></returns>
         public EngineBase Copy()
         {
-            var sSettings = new JsonSerializerSettings() { TypeNameHandling = TypeNameHandling.Objects };
-            return JsonConvert.DeserializeObject<EngineBase>(JsonConvert.SerializeObject(this, sSettings), sSettings);
+            return Json.Copy(this, ChessLibJsonContext.Default.EngineBase);
         } // Copy
 
         protected void RaiseError(string error)

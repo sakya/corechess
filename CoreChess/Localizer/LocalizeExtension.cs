@@ -3,7 +3,6 @@
     using System;
     using Avalonia.Data;
     using Avalonia.Markup.Xaml;
-    using Avalonia.Markup.Xaml.MarkupExtensions;
     
     public class LocalizeExtension : MarkupExtension
     {
@@ -22,13 +21,10 @@
             if (!string.IsNullOrWhiteSpace(Context))
                 keyToUse = $"{Context}/{Key}";
 
-            var binding = new ReflectionBindingExtension($"[{keyToUse}]")
-            {
-                Mode = BindingMode.OneWay,
-                Source = Localizer.Instance,
-            };
-
-            return binding.ProvideValue(serviceProvider);
+            // Compiled binding to the Localizer indexer: updated when the language changes
+            return CompiledBinding.Create<Localizer, string>(l => l[keyToUse],
+                source: Localizer.Instance,
+                mode: BindingMode.OneWay);
         }
     }
 }

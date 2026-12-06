@@ -1,11 +1,15 @@
 using System;
-using Newtonsoft.Json;
+using System.Text.Json.Serialization;
+using ChessLib.Serialization;
 
 namespace ChessLib
 {
     /// <summary>
     /// A player
     /// </summary>
+    [JsonPolymorphic]
+    [JsonDerivedType(typeof(HumanPlayer), JsonTypeNames.HumanPlayer)]
+    [JsonDerivedType(typeof(EnginePlayer), JsonTypeNames.EnginePlayer)]
     public abstract class Player : IdObject
     {
         public Player(Game.Colors color, string name, int? elo)

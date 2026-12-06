@@ -23,9 +23,8 @@ namespace CoreChess
         public static void Main(string[] args)
         {
             // Set current directory to the one containing the executable
-            var exeDir = Path.GetDirectoryName(System.Reflection.Assembly.GetEntryAssembly()?.Location);
-            if (exeDir != null)
-                Directory.SetCurrentDirectory(exeDir);
+            // AppContext.BaseDirectory works also for single-file and native AOT builds
+            Directory.SetCurrentDirectory(AppContext.BaseDirectory);
 
             BuildAvaloniaApp()
             .Start(AppMain, args);
@@ -70,7 +69,7 @@ namespace CoreChess
         private static async Task<Views.MainWindow> InitializeApp(string[] args)
         {
             App.Version = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version?.ToString();
-            App.BinaryPath = Path.GetDirectoryName(System.Reflection.Assembly.GetEntryAssembly()?.Location);
+            App.BinaryPath = AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
             App.LocalPath = Path.Join(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CoreChess");
             if (!Directory.Exists(App.LocalPath))
                 Directory.CreateDirectory(App.LocalPath);

@@ -5,6 +5,7 @@
              xmlns:controls="clr-namespace:CoreChess.Controls"
              xmlns:converters="clr-namespace:CoreChess.Converters"
              xmlns:i18n="clr-namespace:CoreChess.Localizer"
+             xmlns:engines="clr-namespace:ChessLib.Engines;assembly=ChessLib"
              mc:Ignorable="d" d:DesignWidth="800" d:DesignHeight="450"
              x:Class="CoreChess.Controls.PlayerControl">
     <UserControl.Resources>
@@ -62,7 +63,7 @@
             <ComboBox Name="m_Engines" Margin="0,5,0,5"
                       SelectionChanged="OnEngineChanged">
                 <ComboBox.ItemTemplate>
-                    <DataTemplate>
+                    <DataTemplate x:DataType="engines:EngineBase">
                         <TextBlock Text="{Binding Name}" />
                     </DataTemplate>
                 </ComboBox.ItemTemplate>
@@ -83,7 +84,7 @@
             <TextBlock Text="{i18n:Localize Personality}"/>
             <ComboBox Name="m_TheKingPersonality" Margin="0,5,0,5">
                 <ComboBox.ItemTemplate>
-                    <DataTemplate>
+                    <DataTemplate x:DataType="engines:TheKing+Personality">
                         <Grid>
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="Auto"/>

@@ -7,6 +7,7 @@
         xmlns:converters="clr-namespace:CoreChess.Converters"
         xmlns:i18n="clr-namespace:CoreChess.Localizer"
         mc:Ignorable="d" d:DesignWidth="800" d:DesignHeight="450"
+        xmlns:chess="clr-namespace:ChessLib;assembly=ChessLib"
         x:Class="CoreChess.Pages.GamesDatabaseWindow">
 
   <UserControl.Resources>
@@ -37,7 +38,7 @@
     <TextBlock Grid.Row="1" Name="m_Info" TextTrimming="CharacterEllipsis" FontSize="14" Margin="5" />
     <controls:ItemsList Grid.Row="2" Name="m_List" Selectable="True" DoubleTapped="OnListDoubleTapped">
       <controls:ItemsList.ItemTemplate>
-        <DataTemplate>
+        <DataTemplate x:DataType="chess:Game">
           <Border Padding="10,5,10,5">
             <Grid>
               <Grid.RowDefinitions>

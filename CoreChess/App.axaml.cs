@@ -34,24 +34,9 @@ namespace CoreChess
 
         public static void SetStyle(Settings.Styles style, string accentColor, string highlightColor, string fontFamily)
         {
-            if (style != CurrentStyle) {
-                StyleInclude include = null;
-                if (style == Settings.Styles.Dark) {
-                    Application.Current!.RequestedThemeVariant = ThemeVariant.Dark;
-                    include = new Avalonia.Markup.Xaml.Styling.StyleInclude(new Uri("resm:Styles?assembly=CoreChess"))
-                    {
-                        Source = new Uri("avares://CoreChess/Assets/Styles/PaletteDark.axaml")
-                    };
-                } else {
-                    Application.Current!.RequestedThemeVariant = ThemeVariant.Light;
-                    include = new Avalonia.Markup.Xaml.Styling.StyleInclude(new Uri("resm:Styles?assembly=CoreChess"))
-                    {
-                        Source = new Uri("avares://CoreChess/Assets/Styles/PaletteLight.axaml")
-                    };
-                }
-
-                Application.Current.Styles[2] = include;
-            }
+            // The palette (Assets/Styles/Palette.axaml) follows the theme variant
+            if (style != CurrentStyle)
+                Application.Current!.RequestedThemeVariant = style == Settings.Styles.Dark ? ThemeVariant.Dark : ThemeVariant.Light;
 
             if (string.IsNullOrEmpty(fontFamily))
                 fontFamily = Settings.DefaultFontFamily;
@@ -127,14 +112,16 @@ namespace CoreChess
             }
         } // Run
 
+        /// <summary>
+        /// Gets a color resource of the current theme (see Assets/Styles/Palette.axaml)
+        /// </summary>
         public static Color? GetStyleColor(string name)
         {
-            if (Current is App app && App.MainWindow != null) {
-                var resource = App.MainWindow.FindResource(name);
-                if (resource is Color col)
-                    return col;
-            }
+            // Search the application resources with the current theme variant:
+            // a control not yet attached to a window has no theme variant
+            if (Current != null && Current.TryGetResource(name, Current.ActualThemeVariant, out var resource) && resource is Color col)
+                return col;
             return null;
-        }
+        } // GetStyleColor
     }
 }

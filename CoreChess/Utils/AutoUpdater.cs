@@ -1,7 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Text;
-using Octokit;
+using System.Net.Http;
+using System.Net.Http.Json;
 using System.Threading.Tasks;
 using System.Linq;
 
@@ -9,11 +10,7 @@ namespace CoreChess.Utils
 {
     public class AutoUpdater
     {
-        private GitHubClient m_Client = null;
-        public AutoUpdater()
-        {
-            m_Client = new GitHubClient(new ProductHeaderValue("CoreChess"));
-        }
+        private const string ReleasesUrl = "https://api.github.com/repos/sakya/CoreChess/releases";
 
         /// <summary>
         /// Check for an update (Windows only)
@@ -25,7 +22,7 @@ namespace CoreChess.Utils
         {
             IReadOnlyList<Release> releases = null;
             try {
-                releases = await m_Client.Repository.Release.GetAll("sakya", "CoreChess");
+                releases = await GetReleases();
             } catch (Exception) {
                 return false;
             }
@@ -64,6 +61,19 @@ namespace CoreChess.Utils
             }
             return false;
         } // CheckForUpdate
+
+        /// <summary>
+        /// Gets the releases, most recent first
+        /// </summary>
+        private static async Task<List<Release>> GetReleases()
+        {
+            using (var client = new HttpClient()) {
+                // The GitHub API requires a user agent
+                client.DefaultRequestHeaders.UserAgent.ParseAdd($"CoreChess/{App.Version}");
+                client.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
+                return await client.GetFromJsonAsync(ReleasesUrl, CoreChessJsonContext.Default.ListRelease);
+            }
+        } // GetReleases
 
         private string GetVersionFromTag(string tag)
         {

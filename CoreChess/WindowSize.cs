@@ -1,5 +1,6 @@
 ﻿using Avalonia.Controls;
-using Newtonsoft.Json;
+using ChessLib.Serialization;
+using CoreChess.Utils;
 using System.IO;
 
 namespace CoreChess
@@ -16,14 +17,12 @@ namespace CoreChess
 
         public void Save(string path)
         {
-            using var sw = new StreamWriter(path);
-            sw.Write(JsonConvert.SerializeObject(this, Formatting.Indented));
+            File.WriteAllText(path, Json.Serialize(this, CoreChessJsonContext.Default.WindowSize));
         } // Save
 
         public static WindowSize Load(string path)
         {
-            using var sr = new StreamReader(path);
-            return JsonConvert.DeserializeObject<WindowSize>(sr.ReadToEnd());
+            return Json.Deserialize(File.ReadAllText(path), CoreChessJsonContext.Default.WindowSize);
         } // Load
     }
 }

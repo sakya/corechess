@@ -70,15 +70,15 @@ namespace CoreChess.Dialogs
                     break;
                 case Icons.Error:
                     m_Icon.Value = "fas fa-exclamation-triangle";
-                    m_Icon.Foreground = new SolidColorBrush((Color)App.MainWindow.FindResource("DangerColor"));
+                    m_Icon.Foreground = new SolidColorBrush(App.GetStyleColor("DangerColor") ?? Colors.Red);
                     break;
                 case Icons.Info:
                     m_Icon.Value = "fas fa-info-circle";
-                    m_Icon.Foreground = new SolidColorBrush((Color)App.MainWindow.FindResource("InfoColor"));
+                    m_Icon.Foreground = new SolidColorBrush(App.GetStyleColor("InfoColor") ?? Colors.DodgerBlue);
                     break;
                 case Icons.Question:
                     m_Icon.Value = "fas fa-question-circle";
-                    m_Icon.Foreground = new SolidColorBrush((Color)App.MainWindow.FindResource("InfoColor"));
+                    m_Icon.Foreground = new SolidColorBrush(App.GetStyleColor("InfoColor") ?? Colors.DodgerBlue);
                     break;
             }
         }

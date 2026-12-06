@@ -2,7 +2,8 @@
 {
     using Avalonia;
     using Avalonia.Platform;
-    using Newtonsoft.Json;
+    using ChessLib.Serialization;
+    using CoreChess.Utils;
     using System;
     using System.Collections.Generic;
     using System.ComponentModel;
@@ -24,7 +25,7 @@
             Uri uri = new Uri($"avares://CoreChess/Assets/i18n/{language}.json");
             if (AssetLoader.Exists(uri)) {
                 using (StreamReader sr = new StreamReader(AssetLoader.Open(uri), Encoding.UTF8)) {
-                    m_Strings = JsonConvert.DeserializeObject<Dictionary<string, string>>(sr.ReadToEnd());
+                    m_Strings = Json.Deserialize(sr.ReadToEnd(), CoreChessJsonContext.Default.DictionaryStringString);
                 }
                 Language = language;
                 Invalidate();

@@ -7,6 +7,8 @@
              xmlns:converters="clr-namespace:CoreChess.Converters"
              xmlns:controls="clr-namespace:CoreChess.Controls"
              mc:Ignorable="d" d:DesignWidth="800" d:DesignHeight="450"
+             xmlns:pages="clr-namespace:CoreChess.Pages"
+             xmlns:engines="clr-namespace:ChessLib.Engines;assembly=ChessLib"
              x:Class="CoreChess.Pages.SettingsPage">
 
   <UserControl.Resources>
@@ -45,7 +47,7 @@
             <TextBlock Grid.Row="1" Text="{i18n:Localize Language}" VerticalAlignment="Center" />
             <ComboBox Name="m_Languages" SelectionChanged="OnLanguageChanged" Grid.Row="1" Grid.Column="1">
               <ComboBox.ItemTemplate>
-                <DataTemplate>
+                <DataTemplate x:DataType="pages:SettingsPage+Language">
                   <TextBlock Text="{Binding Name}" />
                 </DataTemplate>
               </ComboBox.ItemTemplate>
@@ -93,7 +95,7 @@
             <TextBlock Grid.Row="0" Text="{i18n:Localize Theme}" VerticalAlignment="Center" />
             <ComboBox Name="m_Styles" SelectionChanged="OnStyleChanged" Grid.Row="0" Grid.Column="1">
               <ComboBox.ItemTemplate>
-                <DataTemplate>
+                <DataTemplate x:DataType="pages:SettingsPage+Style">
                   <TextBlock Text="{Binding Name}" />
                 </DataTemplate>
               </ComboBox.ItemTemplate>
@@ -102,7 +104,7 @@
             <TextBlock Grid.Row="1" Text="{i18n:Localize Font}" VerticalAlignment="Center" />
             <ComboBox Name="m_Fonts" SelectionChanged="OnFontChanged" Grid.Row="1" Grid.Column="1">
               <ComboBox.ItemTemplate>
-                <DataTemplate>
+                <DataTemplate x:DataType="x:String">
                   <TextBlock Text="{Binding}" />
                 </DataTemplate>
               </ComboBox.ItemTemplate>
@@ -169,7 +171,7 @@
             <TextBlock Grid.Row="5" Text="{i18n:Localize PiecesSet}" VerticalAlignment="Center" />
             <ComboBox Name="m_PiecesSet" Grid.Row="5" Grid.Column="1">
               <ComboBox.ItemTemplate>
-                <DataTemplate>
+                <DataTemplate x:DataType="pages:SettingsPage+PiecesSet">
                   <StackPanel Orientation="Horizontal">
                     <Image Height="50" Source="{Binding SamplePath, Converter={StaticResource BitmapConverter}}"></Image>
                     <TextBlock Text="{Binding Name}" VerticalAlignment="Center" />
@@ -181,7 +183,7 @@
             <TextBlock Grid.Row="6" Text="{i18n:Localize ColorTheme}" VerticalAlignment="Center" />
             <ComboBox Name="m_ColorTheme" Grid.Row="6" Grid.Column="1" SelectionChanged="OnColorThemeChanged" >
               <ComboBox.ItemTemplate>
-                <DataTemplate>
+                <DataTemplate x:DataType="pages:SettingsPage+ColorTheme">
                   <Grid Height="30">
                     <Grid.ColumnDefinitions>
                       <ColumnDefinition Width="*" SharedSizeGroup="ctLabel" />
@@ -234,7 +236,7 @@
             <TextBlock Grid.Row="0" Text="{i18n:Localize Engine}" VerticalAlignment="Center" />
             <ComboBox Name="m_AnalysisEngines" Grid.Row="0" Grid.Column="1">
               <ComboBox.ItemTemplate>
-                <DataTemplate>
+                <DataTemplate x:DataType="engines:EngineBase">
                   <TextBlock Text="{Binding Name}" />
                 </DataTemplate>
               </ComboBox.ItemTemplate>

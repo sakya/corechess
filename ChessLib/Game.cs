@@ -1,5 +1,4 @@
 ﻿using ChessLib.Exceptions;
-using Newtonsoft.Json;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -11,6 +10,8 @@ using System.Threading;
 using System.Threading.Tasks;
 using ChessLib.Engines;
 using ChessLib.Extensions;
+using ChessLib.Serialization;
+using System.Text.Json.Serialization;
 
 namespace ChessLib
 {
@@ -243,7 +244,6 @@ namespace ChessLib
         }
 
         public const string StandardInitialFenPosition = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
-        private static readonly JsonSerializerSettings m_SerializerSettings = new JsonSerializerSettings() { TypeNameHandling = TypeNameHandling.Objects, NullValueHandling = NullValueHandling.Ignore };
         /// <summary>
         /// Clock of the player to move: the timer only refreshes it, the elapsed time comes from <see cref="m_ClockWatch"/>
         /// </summary>
@@ -1130,7 +1130,7 @@ namespace ChessLib
             using (Stream sw = new FileStream(file, FileMode.Create, FileAccess.Write)) {
                 Version = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version.ToString();
 
-                var content = JsonConvert.SerializeObject(this, m_SerializerSettings);
+                var content = Json.Serialize(this, ChessLibJsonContext.Default.Game);
                 var data = Zip(content);
                 await sw.WriteAsync(data, 0, data.Length);
             }
@@ -1150,7 +1150,7 @@ namespace ChessLib
                 // A single ReadAsync is not guaranteed to read the whole file
                 await sr.CopyToAsync(ms);
                 var str = UnZip(ms.ToArray());
-                var res = JsonConvert.DeserializeObject<Game>(str, m_SerializerSettings);
+                var res = Json.Deserialize(str, ChessLibJsonContext.Default.Game);
                 if (res == null)
                     throw new Exception("Failed to load file");
 
@@ -1215,13 +1215,13 @@ namespace ChessLib
                 var player = GetPlayer(Colors.White);
                 pgn.WhitePlayerType = player.GetType().ToString();
                 if (pgn.WhitePlayerType == typeof(EnginePlayer).ToString())
-                    pgn.WhiteEngine = JsonConvert.SerializeObject((player as EnginePlayer).Engine, m_SerializerSettings);
+                    pgn.WhiteEngine = Json.Serialize((player as EnginePlayer).Engine, ChessLibJsonContext.Default.EngineBase);
                 pgn.WhiteTimeLeftMilliSecs = LastWhiteTimeLeftMilliSecs;
 
                 player = GetPlayer(Colors.Black);
                 pgn.BlackPlayerType = player.GetType().ToString();
                 if (pgn.BlackPlayerType == typeof(EnginePlayer).ToString())
-                    pgn.BlackEngine = JsonConvert.SerializeObject((player as EnginePlayer).Engine, m_SerializerSettings);
+                    pgn.BlackEngine = Json.Serialize((player as EnginePlayer).Engine, ChessLibJsonContext.Default.EngineBase);
                 pgn.BlackTimeLeftMilliSecs = LastBlackTimeLeftMilliSecs;
             }
 
@@ -1272,7 +1272,7 @@ namespace ChessLib
             else if (pgn.WhitePlayerType == typeof(EnginePlayer).ToString()) {
                 var ep = new EnginePlayer(Colors.White, pgn.White, pgn.WhiteElo);
                 if (!string.IsNullOrEmpty(pgn.WhiteEngine))
-                    ep.Engine = JsonConvert.DeserializeObject(pgn.WhiteEngine, m_SerializerSettings) as EngineBase;
+                    ep.Engine = Json.Deserialize(pgn.WhiteEngine, ChessLibJsonContext.Default.EngineBase);
                 settings.Players.Add(ep);
             }
             if (string.IsNullOrEmpty(pgn.BlackPlayerType) || pgn.BlackPlayerType == typeof(HumanPlayer).ToString())
@@ -1280,7 +1280,7 @@ namespace ChessLib
             else if (pgn.BlackPlayerType == typeof(EnginePlayer).ToString()) {
                 var ep = new EnginePlayer(Colors.Black, pgn.Black, pgn.BlackElo);
                 if (!string.IsNullOrEmpty(pgn.BlackEngine))
-                    ep.Engine = JsonConvert.DeserializeObject(pgn.BlackEngine, m_SerializerSettings) as EngineBase;
+                    ep.Engine = Json.Deserialize(pgn.BlackEngine, ChessLibJsonContext.Default.EngineBase);
                 settings.Players.Add(ep);
             }
             res.Init(settings);
@@ -1499,8 +1499,10 @@ namespace ChessLib
 
         public Game Copy()
         {
-            var sSettings = new JsonSerializerSettings() { TypeNameHandling = TypeNameHandling.Objects };
-            return JsonConvert.DeserializeObject<Game>(JsonConvert.SerializeObject(this, sSettings), sSettings);
+            var res = Json.Copy(this, ChessLibJsonContext.Default.Game);
+            // Positions is a field, not serialized
+            res.RebuildPositions();
+            return res;
         } // Copy
 
         #region private operations

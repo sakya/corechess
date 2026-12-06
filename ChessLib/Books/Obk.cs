@@ -69,7 +69,8 @@ namespace ChessLib.Books
             using (FileStream fs = new FileStream(fileName, FileMode.Open, FileAccess.Read, FileShare.Read)) {
                 // Read header
                 byte[] buffer = new byte[12];
-                fs.Read(buffer, 0, 12);
+                // A short file leaves zeros: the header check below fails
+                fs.ReadAtLeast(buffer, buffer.Length, throwOnEndOfStream: false);
 
                 int type = -1;
                 if (buffer[0] == 0x42 && buffer[1] == 0x4F && buffer[2] == 0x4F && buffer[3] == 0x21)

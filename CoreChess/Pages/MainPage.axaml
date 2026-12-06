@@ -7,6 +7,8 @@
              xmlns:i18n="clr-namespace:CoreChess.Localizer"
              xmlns:controls="clr-namespace:CoreChess.Controls"
              mc:Ignorable="d" d:DesignWidth="800" d:DesignHeight="400"
+             xmlns:pages="clr-namespace:CoreChess.Pages"
+             x:DataType="pages:MainPage+Context"
              x:Class="CoreChess.Pages.MainPage">
 
   <UserControl.Resources>

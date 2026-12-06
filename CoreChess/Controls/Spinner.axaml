@@ -5,6 +5,7 @@
              xmlns:i="clr-namespace:CoreChess.Controls"
              xmlns:models="clr-namespace:CoreChess.Controls.Models"
              mc:Ignorable="d" d:DesignWidth="800" d:DesignHeight="450"
+             x:DataType="models:SpinnerModel"
              x:Class="CoreChess.Controls.Spinner">
     <Design.DataContext>
         <models:SpinnerModel />

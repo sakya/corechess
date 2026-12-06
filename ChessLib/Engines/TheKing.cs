@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Text;
+using System.Text.Json.Serialization;
 using System.Threading.Tasks;
 
 namespace ChessLib.Engines
@@ -111,6 +112,7 @@ namespace ChessLib.Engines
 
             private byte[] header = new Byte[CM_HEADER_SIZE];
 
+            [JsonIgnore]
             public byte[] Header
             {
                 get { return header; }
